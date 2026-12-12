@@ -13,12 +13,13 @@
 |---|---|
 | Mahmoud Mohammad | 2210213588 |
 | Mohamad Moamen Attia | 2210213604 |
+| Moamen Mohamad | 2210213584 |
 <!--/TEAM-->
 
 <!--LINKS-->
 🌐 **Hosted system:** https://<app-name>.streamlit.app  
 📦 **Zenodo archive:** https://doi.org/10.5281/zenodo.XXXXXXX  
-💻 **GitHub:** https://github.com/<user>/land-parcel-valuation
+💻 **GitHub:** https://github.com/wd52963/land-parcel-valuation
 <!--/LINKS-->
 
 <!--AREA-->Study area: **Gölbaşı, Ankara (Türkiye)**.<!--/AREA--> This system estimates land value (TL/m² and a price index with the study-area median = 100) from manually collected "Satılık Arsa" listings. It combines the listing details, Google Earth Engine remote-sensing features and OpenStreetMap accessibility features, and compares Random Forest, XGBoost and LightGBM with spatial block cross-validation. The results are published as a standalone web GIS decision support system.

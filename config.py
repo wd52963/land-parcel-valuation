@@ -14,8 +14,9 @@ SUPERVISOR = "Dr. Öğr. Üyesi Sohaib K. M. Abujayyab"
 STUDENTS = [  # (full name, student number) - then run:  python sync_metadata.py
     ("Mahmoud Mohammad", "2210213588"),
     ("Mohamad Moamen Attia", "2210213604"),
+    ("Moamen Mohamad", "2210213584"),
 ]
-GITHUB_URL = "https://github.com/<user>/land-parcel-valuation"
+GITHUB_URL = "https://github.com/wd52963/land-parcel-valuation"
 HOSTED_URL = "https://<app-name>.streamlit.app"
 ZENODO_DOI = "10.5281/zenodo.XXXXXXX"
 

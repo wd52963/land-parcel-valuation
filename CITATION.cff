@@ -8,8 +8,11 @@ authors:
   - family-names: Attia
     given-names: Mohamad Moamen
     affiliation: Karabük University
+  - family-names: Mohamad
+    given-names: Moamen
+    affiliation: Karabük University
 doi: 10.5281/zenodo.XXXXXXX
-repository-code: "https://github.com/<user>/land-parcel-valuation"
+repository-code: "https://github.com/wd52963/land-parcel-valuation"
 url: "https://<app-name>.streamlit.app"
 license: MIT
 notes: "CME434 Geographic Information Systems, Karabük University. Supervisor: Dr. Öğr. Üyesi Sohaib K. M. Abujayyab"
