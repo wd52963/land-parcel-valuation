@@ -1,0 +1,97 @@
+"""STEP 1 - Download OpenStreetMap layers ONCE (data-preparation time) and store them
+locally in data/layers/osm_layers.gpkg. The web app never calls Overpass.
+
+Usage:  python src/step1_osm_layers.py
+"""
+import json
+import sys
+import time
+from datetime import date
+from pathlib import Path
+
+import geopandas as gpd
+import requests
+
+try:  # use the OS certificate store (fixes SSL errors behind proxies / on Windows)
+    import truststore
+    truststore.inject_into_ssl()
+except ImportError:
+    pass
+from shapely.geometry import LineString, Point, Polygon
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import config as C  # noqa: E402
+
+OVERPASS = ["https://overpass-api.de/api/interpreter",  # main server, then a public mirror
+            "https://overpass.private.coffee/api/interpreter"]
+QUERIES = {
+    "main_road": 'way["highway"~"^(motorway|trunk|primary|secondary)(_link)?$"]',
+    "transport": ['node["highway"="bus_stop"]', 'node["public_transport"~"platform|stop_position|station"]',
+                  'node["railway"~"station|halt|tram_stop|subway_entrance"]'],
+    "school": ['nwr["amenity"~"^(school|college|university|kindergarten)$"]'],
+    "hospital": ['nwr["amenity"~"^(hospital|clinic)$"]'],
+    "park": ['nwr["leisure"~"^(park|garden|playground)$"]'],
+    "water": ['nwr["natural"~"^(water|coastline)$"]', 'way["waterway"~"^(river|stream|canal)$"]'],
+}
+
+
+def overpass(parts, bbox):
+    s, w, n, e = bbox[1], bbox[0], bbox[3], bbox[2]
+    parts = [parts] if isinstance(parts, str) else parts
+    body = "".join(f"{p}({s},{w},{n},{e});" for p in parts)
+    q = f"[out:json][timeout:180];({body});out geom;"
+    for attempt in range(6):
+        r = requests.post(OVERPASS[attempt % 2], data={"data": q}, timeout=240,
+                          headers={"User-Agent": "cme434-land-valuation-student-project"})
+        if r.status_code == 200:
+            try:
+                return r.json()["elements"]
+            except ValueError:  # server busy -> HTML/empty answer instead of JSON
+                pass
+        time.sleep(10 * (attempt + 1))
+    r.raise_for_status()
+    raise RuntimeError("Overpass servers busy - run this step again in a few minutes")
+
+
+def to_geom(el):
+    if el["type"] == "node":
+        return Point(el["lon"], el["lat"])
+    if el["type"] == "way" and "geometry" in el:
+        pts = [(p["lon"], p["lat"]) for p in el["geometry"]]
+        if len(pts) >= 4 and pts[0] == pts[-1]:
+            return Polygon(pts)
+        return LineString(pts) if len(pts) >= 2 else None
+    if el["type"] == "relation":
+        lines = [LineString([(p["lon"], p["lat"]) for p in m["geometry"]])
+                 for m in el.get("members", []) if m.get("geometry") and len(m["geometry"]) >= 2]
+        from shapely.ops import unary_union
+        return unary_union(lines) if lines else None
+    return None
+
+
+def main():
+    # small buffer so features just outside the bbox still count
+    b = C.BBOX
+    bbox = (b[0] - 0.03, b[1] - 0.03, b[2] + 0.03, b[3] + 0.03)
+    meta = {"source": "OpenStreetMap contributors via Overpass API (ODbL)",
+            "download_date": date.today().isoformat(), "bbox": bbox, "layers": {}}
+    tmp = C.OSM_GPKG.with_suffix(".part.gpkg")  # write here, replace the old file only when all layers are in
+    if tmp.exists():
+        tmp.unlink()
+    for name, q in QUERIES.items():
+        els = overpass(q, bbox)
+        rows = [{"osm_id": f"{e['type']}/{e['id']}", "tag": json.dumps(e.get("tags", {}), ensure_ascii=False)[:250],
+                 "geometry": to_geom(e)} for e in els]
+        rows = [r for r in rows if r["geometry"] is not None]
+        gdf = gpd.GeoDataFrame(rows, geometry="geometry", crs=4326).to_crs(C.CRS_PROJECTED)
+        gdf.to_file(tmp, layer=name, driver="GPKG")
+        meta["layers"][name] = len(gdf)
+        print(f"{name:10s} {len(gdf):6d} features")
+        time.sleep(3)
+    tmp.replace(C.OSM_GPKG)
+    (C.LAYERS / "osm_metadata.json").write_text(json.dumps(meta, indent=2))
+    print("saved", C.OSM_GPKG)
+
+
+if __name__ == "__main__":
+    main()

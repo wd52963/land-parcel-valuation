@@ -1,0 +1,21 @@
+{
+  "bands": [
+    "ndvi",
+    "ndbi",
+    "mndwi",
+    "viirs",
+    "elevation",
+    "slope",
+    "builtup_share",
+    "built_change",
+    "landcover",
+    "dist_center",
+    "dist_main_road",
+    "dist_transport",
+    "dist_school",
+    "dist_hospital",
+    "dist_park",
+    "dist_water"
+  ],
+  "focal_radius_m": 150
+}

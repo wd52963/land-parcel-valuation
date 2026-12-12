@@ -1,0 +1,18 @@
+{
+  "source": "OpenStreetMap contributors via Overpass API (ODbL)",
+  "download_date": "2026-12-12",
+  "bbox": [
+    32.519999999999996,
+    39.35,
+    33.11,
+    39.910000000000004
+  ],
+  "layers": {
+    "main_road": 3139,
+    "transport": 2713,
+    "school": 403,
+    "hospital": 94,
+    "park": 2181,
+    "water": 643
+  }
+}
