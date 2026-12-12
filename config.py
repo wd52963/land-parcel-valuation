@@ -18,7 +18,7 @@ STUDENTS = [  # (full name, student number) - then run:  python sync_metadata.py
 ]
 GITHUB_URL = "https://github.com/wd52963/land-parcel-valuation"
 HOSTED_URL = "https://golbasi-land-valuation.streamlit.app"
-ZENODO_DOI = "10.5281/zenodo.XXXXXXX"
+ZENODO_DOI = "10.5281/zenodo.25130860"
 
 STUDY_AREA_NAME = "Gölbaşı, Ankara"
 # lon_min, lat_min, lon_max, lat_max  (keep identical to gee/export_features.js)

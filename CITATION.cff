@@ -11,7 +11,7 @@ authors:
   - family-names: Mohamad
     given-names: Moamen
     affiliation: Karabük University
-doi: 10.5281/zenodo.XXXXXXX
+doi: 10.5281/zenodo.25130860
 repository-code: "https://github.com/wd52963/land-parcel-valuation"
 url: "https://golbasi-land-valuation.streamlit.app"
 license: MIT
