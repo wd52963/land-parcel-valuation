@@ -1,0 +1,18 @@
+{
+  "variable": "out-of-fold residual ln(asking) - ln(predicted)",
+  "weights": "KNN k=8, row-standardised",
+  "morans_I": -0.0013,
+  "p_value": 0.44,
+  "z_score": 0.069,
+  "n": 294,
+  "ratio_quantiles": {
+    "0.1": 0.514,
+    "0.25": 0.675,
+    "0.5": 0.935,
+    "0.75": 1.306,
+    "0.9": 1.697
+  },
+  "share_within_15pct": 0.18,
+  "share_within_30pct": 0.442,
+  "n_check_data": 24
+}

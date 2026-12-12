@@ -1,0 +1,40 @@
+,mean_abs_shap
+imar_durumu=Tarla,0.30223574810934156
+dist_hospital,0.2776122787104285
+log_area,0.17265446773913828
+dist_school,0.1603562341547676
+dist_center,0.15258937884530852
+viirs,0.14805057094450758
+dist_water,0.09561845345266826
+elevation,0.08069233250910827
+ndvi,0.06432693650584652
+slope,0.05527067057898547
+dist_main_road,0.052097473347774134
+dist_park,0.04406817727457879
+mndwi,0.03853551199724604
+dist_transport,0.038523418225239296
+landcover,0.03768990916048488
+built_change,0.03744883074760854
+tapu_durumu=Müstakil Parsel,0.03741776206829156
+ndbi,0.032702423117180135
+tapu_durumu=Hisseli Tapu,0.026481917808486743
+builtup_share,0.02634045622726005
+imar_durumu=Villa,0.009057634027603921
+imar_durumu=Konut,0.00872360856804249
+kimden=Emlak Ofisinden,0.006098379221679719
+imar_durumu=Bağ & Bahçe,0.0026566062190239745
+tapu_durumu=Belirtilmemiş,0.0015364842862144938
+kimden=Sahibinden,0.000900780001140588
+gabari,0.0
+emsal,0.0
+imar_durumu=Ticari,0.0
+imar_durumu=Ticari + Konut,0.0
+imar_durumu=Sanayi,0.0
+imar_durumu=Depo & Antrepo,0.0
+imar_durumu=Diğer,0.0
+imar_durumu=Turizm,0.0
+tapu_durumu=Kat İrtifakı,0.0
+tapu_durumu=Zilliyet,0.0
+tapu_durumu=Tahsis Tapu,0.0
+kimden=İnşaat Firmasından,0.0
+kimden=Bankadan,0.0

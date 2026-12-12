@@ -1,0 +1,16 @@
+{
+  "current": 1,
+  "versions": [
+    {
+      "version": 1,
+      "model": "LightGBM",
+      "trained_at": "2026-12-12 12:18",
+      "n_train": 288,
+      "cv_R2": 0.7165,
+      "cv_RMSE": 4685.89,
+      "cv_MAE": 2247.0,
+      "cv_MAPE_%": 54.138,
+      "note": "initial model (spatial block CV)"
+    }
+  ]
+}
