@@ -2,7 +2,7 @@
 
 <!--BADGES-->
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.XXXXXXX.svg)](https://doi.org/10.5281/zenodo.XXXXXXX)
-[![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://<app-name>.streamlit.app)
+[![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://golbasi-land-valuation.streamlit.app)
 <!--/BADGES-->
 
 **Course:** CME434 Geographic Information Systems, Karabük University – Department of Computer Engineering
@@ -17,7 +17,7 @@
 <!--/TEAM-->
 
 <!--LINKS-->
-🌐 **Hosted system:** https://<app-name>.streamlit.app  
+🌐 **Hosted system:** https://golbasi-land-valuation.streamlit.app  
 📦 **Zenodo archive:** https://doi.org/10.5281/zenodo.XXXXXXX  
 💻 **GitHub:** https://github.com/wd52963/land-parcel-valuation
 <!--/LINKS-->

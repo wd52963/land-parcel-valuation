@@ -17,7 +17,7 @@ STUDENTS = [  # (full name, student number) - then run:  python sync_metadata.py
     ("Moamen Mohamad", "2210213584"),
 ]
 GITHUB_URL = "https://github.com/wd52963/land-parcel-valuation"
-HOSTED_URL = "https://<app-name>.streamlit.app"
+HOSTED_URL = "https://golbasi-land-valuation.streamlit.app"
 ZENODO_DOI = "10.5281/zenodo.XXXXXXX"
 
 STUDY_AREA_NAME = "Gölbaşı, Ankara"
