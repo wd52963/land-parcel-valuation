@@ -1,0 +1,33 @@
+{
+  "title": "A GIS and ML-Based Land Parcel Valuation System for Decision Support",
+  "upload_type": "software",
+  "description": "CME434 Geographic Information Systems final project, Karabük University. GIS + machine-learning land valuation (TL/m²) with a standalone web GIS decision support system. Supervisor: Dr. Öğr. Üyesi Sohaib K. M. Abujayyab.",
+  "creators": [
+    {
+      "name": "Mohammad, Mahmoud",
+      "affiliation": "Karabük University"
+    },
+    {
+      "name": "Attia, Mohamad Moamen",
+      "affiliation": "Karabük University"
+    }
+  ],
+  "contributors": [
+    {
+      "name": "Abujayyab, Sohaib K. M.",
+      "affiliation": "Karabük University",
+      "type": "Supervisor"
+    }
+  ],
+  "notes": "Supervisor: Dr. Öğr. Üyesi Sohaib K. M. Abujayyab",
+  "keywords": [
+    "GIS",
+    "land valuation",
+    "machine learning",
+    "spatial cross-validation",
+    "SHAP",
+    "Google Earth Engine",
+    "Streamlit"
+  ],
+  "license": "MIT"
+}

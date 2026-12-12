@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it via its Zenodo DOI."
+title: "A GIS and ML-Based Land Parcel Valuation System for Decision Support"
+authors:
+  - family-names: Mohammad
+    given-names: Mahmoud
+    affiliation: Karabük University
+  - family-names: Attia
+    given-names: Mohamad Moamen
+    affiliation: Karabük University
+doi: 10.5281/zenodo.XXXXXXX
+repository-code: "https://github.com/<user>/land-parcel-valuation"
+url: "https://<app-name>.streamlit.app"
+license: MIT
+notes: "CME434 Geographic Information Systems, Karabük University. Supervisor: Dr. Öğr. Üyesi Sohaib K. M. Abujayyab"

@@ -1,0 +1,27 @@
+# PRIVATE listing data (İlan No + URL) - never publish (course rule)
+data/private/
+report/output/
+# local / caches
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
+.DS_Store
+# uploads made through the web app at run time
+data/processed/uploads/*
+!data/processed/uploads/.gitkeep
+# assignment brief (not ours to publish)
+CME434_Final_Project_*.pdf
+# raw Google Earth Engine downloads (60-80 MB each; re-create with gee/export_features.js).
+# The backend only needs the derived data/layers/feature_stack.tif + s2_rgb_basemap.png.
+data/layers/gee_features.tif
+data/layers/S2_RGB_*.tif
+data/layers/*.part.gpkg
+# internal group notes / submission checklist (kept local)
+GROUP_GUIDE.md
+check_submission.py
+# temporary / backup files
+*.bak
+~$*
+.~lock*
