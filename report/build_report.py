@@ -264,8 +264,9 @@ map can be shown for any imar durumu.
 {section("dss", f"""The web GIS application is built with **Streamlit + Folium (Leaflet)** and runs entirely on the group's
 own Python backend: the trained model, the listing data and all feature layers (feature_stack.tif, OSM GeoPackage, local
 Sentinel-2 basemap) are stored in the repository, and upload, retraining, prediction and map generation are executed
-locally. No Google Earth Engine, Google Maps or other external data API is called at run time; the OpenStreetMap tile
-basemap is only an optional background and the default basemap is the local Sentinel-2 image.
+locally. No Google Earth Engine, Google Maps or other external data API is called at run time; the online street
+(OpenStreetMap) and satellite (Esri) tiles are display-only backgrounds, and the local Sentinel-2 image or a blank background
+can be selected for fully offline use.
 The analysis and the official GeoTIFF outputs use the {C.GRID_RES_M} m grid; for speed (and the 1 GB memory of the free
 hosting) the interactive map displays a {C.APP_GRID_RES_M} m aggregation of the same grid, while every clicked location
 and listing is still valued from the {C.GRID_RES_M} m features. The feature stack is stored as scaled integers
@@ -318,6 +319,7 @@ only and not an official appraisal by a licensed valuation expert. Current model
 * Elvidge, C. et al. (2017). VIIRS night-time lights. Int. J. Remote Sensing 38(21).
 * Farr, T. G. et al. (2007). The Shuttle Radar Topography Mission. Rev. Geophys. 45.
 * OpenStreetMap contributors (ODbL), downloaded via the Overpass API.
+* Esri World Imagery (app background tiles only, not used as model input), © Esri and its data providers.
 * Alonso, W. (1964). Location and Land Use: Toward a General Theory of Land Rent. Harvard University Press.
 * Henderson, J. V., Storeygard, A., Weil, D. N. (2012). Measuring economic growth from outer space. American Economic Review 102(2), 994–1028.
 * Kok, N., Koponen, E.-L., Martínez-Barbosa, C. A. (2017). Big data in real estate? From manual appraisal to automated valuation. Journal of Portfolio Management 43(6), 202–211.

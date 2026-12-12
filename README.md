@@ -91,7 +91,7 @@ Land value is strongly clustered (Global Moran's I = 0.695, p = 0.001). Details:
 
 The app has these tabs: value and price-index map (click any location to see its value), fair-price check (underpriced, fair or overpriced at ±15%), best-value search, scenarios (change emsal, or add a station, park, school, hospital or road), upload and validation of new listings and feature data, retraining with before/after accuracy and model versions, and downloads.
 
-**Standalone backend:** the model, the data and all feature layers are stored in this repository. Feature computation, upload, retraining, prediction and map generation run locally, and no GEE, Google Maps or other external API is called at run time. The default basemap is the local Sentinel-2 image (22 Oct 2026); the OSM tile layer is an optional background. The interactive map shows a 90 m aggregation of the 30 m grid for speed; clicked locations and listings are always valued from the 30 m features.
+**Standalone backend:** the model, the data and all feature layers are stored in this repository. Feature computation, upload, retraining, prediction and map generation run locally, and no GEE, Google Maps or other external API is called at run time. The map background is display-only: online street (OpenStreetMap) or satellite (Esri) tiles by default, or the local Sentinel-2 image (22 Oct 2026) / no background for fully offline use. The interactive map shows a 90 m aggregation of the 30 m grid for speed; clicked locations and listings are always valued from the 30 m features.
 
 ## License & citation
 

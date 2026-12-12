@@ -30,13 +30,28 @@ from src import model_utils as M  # noqa: E402
 st.set_page_config(page_title="Land Parcel Valuation DSS", page_icon="🗺️", layout="wide")
 
 # =========================================================================== header (every page)
+APP_CSS = """<style>
+.block-container {padding-top: 3rem; padding-bottom: 1rem;}
+h2.app-title {margin: 0 0 .1rem 0; padding: 0; font-size: 1.75rem;}
+.app-meta {font-size: .86rem; color: #444; margin-bottom: .45rem; line-height: 1.5;}
+.app-meta b {color: #1a6e3a;}
+.app-disclaimer {background: #fff8e1; border-left: 4px solid #f0a500; padding: .35rem .75rem;
+                 font-size: .84rem; border-radius: 4px; margin-bottom: .6rem;}
+div[data-testid="stMetricValue"] {font-size: 1.45rem;}
+.howto {background: #f3f8f4; border: 1px solid #d4e8da; border-radius: 8px; padding: .8rem 1rem; font-size: .9rem;}
+.howto ol {margin: .3rem 0 .3rem 1.1rem; padding: 0;}
+</style>"""
+
+
 def header():
-    st.markdown(f"## 🗺️ {C.PROJECT_TITLE}")
-    st.markdown(f"**Study area:** {C.STUDY_AREA_NAME} &nbsp;|&nbsp; **Group members:** "
+    st.markdown(APP_CSS, unsafe_allow_html=True)
+    st.markdown(f"<h2 class='app-title'>🗺️ {C.PROJECT_TITLE}</h2>", unsafe_allow_html=True)
+    st.markdown(f"<div class='app-meta'><b>Study area:</b> {C.STUDY_AREA_NAME} &nbsp;·&nbsp; <b>Group members:</b> "
                 + ", ".join(f"{n} ({no})" for n, no in C.STUDENTS)
-                + f" &nbsp;|&nbsp; **Supervisor:** {C.SUPERVISOR} &nbsp;|&nbsp; {C.COURSE}")
-    st.warning("⚠️ **Disclaimer:** results are statistical guidance only and are **not an official appraisal** "
-               "by a licensed valuation expert (SPK lisanslı değerleme uzmanı).", icon=None)
+                + f"<br><b>Supervisor:</b> {C.SUPERVISOR} &nbsp;·&nbsp; {C.COURSE}</div>", unsafe_allow_html=True)
+    st.markdown("<div class='app-disclaimer'>⚠️ <b>Disclaimer:</b> results are statistical guidance only and are "
+                "<b>not an official appraisal</b> by a licensed valuation expert (SPK lisanslı değerleme uzmanı)."
+                "</div>", unsafe_allow_html=True)
     if C.DEMO_FLAG.exists():
         st.error("🧪 DEMO DATA: the listings and remote-sensing layers currently loaded are SYNTHETIC "
                  "(pipeline test only).")
@@ -149,11 +164,21 @@ def base_map(basemap):
     m = folium.Map(location=[(lat0 + lat1) / 2, (lon0 + lon1) / 2], zoom_start=11, tiles=None,
                    control_scale=True)
     url, bounds = s2_overlay()
-    if basemap == "Local Sentinel-2 (offline)" and url:
+    if basemap == BASEMAPS[2] and url:
         folium.raster_layers.ImageOverlay(url, bounds=bounds, name="Sentinel-2 RGB (local)", opacity=1).add_to(m)
-    elif basemap == "OpenStreetMap (online, optional)":
-        folium.TileLayer("OpenStreetMap", name="OSM (online)").add_to(m)
+    elif basemap == BASEMAPS[0]:
+        folium.TileLayer("OpenStreetMap", name="Streets (OpenStreetMap)").add_to(m)
+    elif basemap == BASEMAPS[1]:
+        folium.TileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+                         attr="Esri World Imagery", name="Satellite (Esri)").add_to(m)
     return m
+
+
+# display backgrounds only - no data or model input comes from the online tiles
+_s2f = C.LAYERS / "s2_date.txt"
+S2_DATE = _s2f.read_text().strip() if _s2f.exists() else "n/a"
+BASEMAPS = ["Streets (online tiles)", "Satellite imagery (online tiles)",
+            f"Local Sentinel-2, {S2_DATE} (offline)", "None (offline)"]
 
 
 @st.cache_data(max_entries=64)
@@ -167,7 +192,7 @@ def grid_overlay_url(a84, lat_bounds, cmap, vmin, vmax):
 def add_grid(m, arr, profile, key, cmap, vmin, vmax, caption, name, legend=True):
     a84, bounds = to_wgs84(arr, profile, key)
     url = grid_overlay_url(a84, (bounds[0][0], bounds[1][0]), cmap, float(vmin), float(vmax))
-    folium.raster_layers.ImageOverlay(url, bounds=bounds, name=name, opacity=0.75).add_to(m)
+    folium.raster_layers.ImageOverlay(url, bounds=bounds, name=name, opacity=GRID_OPACITY).add_to(m)
     if not legend:
         return
     cm = bcm.LinearColormap([matplotlib.colors.to_hex(matplotlib.colormaps[cmap](x)) for x in np.linspace(0, 1, 8)],
@@ -265,11 +290,31 @@ LIST = listings_with_predictions(version, MT)
 cv = B["metrics_spatial_cv"]
 
 st.sidebar.header("Map settings")
-basemap = st.sidebar.radio("Basemap", ["Local Sentinel-2 (offline)", "None (offline)", "OpenStreetMap (online, optional)"])
+basemap = st.sidebar.radio("Basemap", BASEMAPS, help="Background only. All values come from the local model "
+                           "and feature layers; the offline options need no internet.")
+GRID_OPACITY = st.sidebar.slider("Value layer opacity", 0.2, 1.0, 0.6, 0.05,
+                                 help="Lower it to see streets and imagery under the value grid.")
 st.sidebar.markdown(f"**Model:** {B['model_name']} v{B['version']} ({B['trained_at']})  \n"
                     f"Spatial-CV R² = {cv['R2']:.3f}, RMSE = {cv['RMSE']:,.0f} TL/m²  \n"
                     f"Trained on {B['n_train']} listings")
 footer_sidebar()
+
+
+@st.cache_data
+def morans_i():
+    p = C.OUTPUTS / "morans_i.json"
+    return json.loads(p.read_text()) if p.exists() else {}
+
+
+MI = morans_i()
+k1, k2, k3, k4, k5 = st.columns(5)
+k1.metric("Listings", f"{len(LIST):,}", help=f"Manually collected 'Satılık Arsa' listings, {C.STUDY_AREA_NAME}")
+k2.metric("Median asking price", f"{LIST['unit_tl_m2'].median():,.0f} TL/m²")
+k3.metric(f"Model accuracy ({B['model_name']})", f"R² {cv['R2']:.2f}",
+          help=f"Spatial block cross-validation; RMSE {cv['RMSE']:,.0f} TL/m²", delta=None)
+k4.metric("Spatial clustering", f"Moran's I {MI.get('morans_I', float('nan')):.2f}",
+          help=f"Global Moran's I of ln(TL/m²), p = {MI.get('p_value', 'n/a')}")
+k5.metric("Sentinel-2 image", S2_DATE, help="Google Earth Engine export used for the remote-sensing features")
 
 @st.cache_data(max_entries=4)
 def download_files(version, mtime):
@@ -301,13 +346,16 @@ tabs = st.tabs(["🗺️ Value & index map", "💰 Fair-price check", "🔎 Best
 
 # --------------------------------------------------------------------------- 1. map
 with tabs[0]:
-    c1, c2, c3, c4 = st.columns([1.2, 1.2, 1.4, 1.4])
-    layer = c1.radio("Grid layer", ["Price index (median = 100)", "Predicted TL/m²"])
+    c1, c2, c3 = st.columns([1.3, 1.3, 1])
+    layer = c1.radio("Grid layer", ["Price index (median = 100)", "Predicted TL/m²"], horizontal=True)
     map_imar = c2.selectbox("Predictions for imar durumu", C.IMAR_CLASSES,
                             index=C.IMAR_CLASSES.index(B["reference"]["imar_durumu"]))
-    f_imar = c3.multiselect("Show listings with imar", C.IMAR_CLASSES, default=sorted(LIST["imar_durumu"].unique()))
-    f_cls = c4.multiselect("Listing value class", list(CLASS_COLORS), default=list(CLASS_COLORS))
-    idx_cls = st.multiselect("Show grid index classes", [c[0] for c in INDEX_CLASSES], default=[c[0] for c in INDEX_CLASSES])
+    with c3.popover("🎛️ Filters", use_container_width=True):
+        f_imar = st.multiselect("Show listings with imar", C.IMAR_CLASSES,
+                                default=sorted(LIST["imar_durumu"].unique()))
+        f_cls = st.multiselect("Listing value class", list(CLASS_COLORS), default=list(CLASS_COLORS))
+        idx_cls = st.multiselect("Show grid index classes", [c[0] for c in INDEX_CLASSES],
+                                 default=[c[0] for c in INDEX_CLASSES])
     pred = grid_prediction(version, MT, json.dumps({"imar_durumu": map_imar}))
     med = np.nanmedian(grid_prediction(version, MT, json.dumps({})))
     index = pred / med * 100
@@ -333,7 +381,7 @@ with tabs[0]:
                 "<b>Click anywhere on the map</b> to value that location.</small>", unsafe_allow_html=True)
     colm, colr = st.columns([2.2, 1])
     with colm:
-        out = st_folium(m, height=560, use_container_width=True, returned_objects=["last_clicked"], key="map1")
+        out = st_folium(m, height=640, use_container_width=True, returned_objects=["last_clicked"], key="map1")
     with colr:
         st.markdown("#### 📍 Clicked location")
         clk = (out or {}).get("last_clicked")
@@ -351,7 +399,23 @@ with tabs[0]:
                            f"emsal {ref['emsal']:.2f}.")
                 st.dataframe(feats[C.STACK_BANDS].T.rename(columns={0: "value"}).round(3), height=300)
         else:
-            st.info("Click the map or a listing point.")
+            n_cls = LIST["value_class"].value_counts()
+            st.markdown(
+                "<div class='howto'><b>How to use this map</b><ol>"
+                "<li><b>Click anywhere</b> on the map to get the predicted TL/m², its price index and a typical "
+                "price range for that location.</li>"
+                "<li>Change the <b>imar durumu</b> above to see how zoning changes the value surface.</li>"
+                "<li>Use <b>🎛️ Filters</b> to show only some listings or index classes.</li>"
+                "<li>Other tabs: check an asking price, search for best-value parcels, run scenarios, "
+                "upload data and retrain, download results.</li></ol></div>", unsafe_allow_html=True)
+            st.markdown("##### Listings at a glance")
+            g1, g2 = st.columns(2)
+            g1.metric("Underpriced", int(n_cls.get("Underpriced", 0)))
+            g2.metric("Overpriced", int(n_cls.get("Overpriced", 0)))
+            g1.metric(f"Fair (±{C.FAIR_BAND:.0%})", int(n_cls.get("Fair", 0)))
+            g2.metric("Check data", int(n_cls.get("Check data", 0)))
+            st.caption(f"Price index 100 = study-area median of the value map ({med:,.0f} TL/m²). "
+                       "Listing classes compare asking prices with out-of-fold predictions.")
 
 # --------------------------------------------------------------------------- 2. fair price
 with tabs[1]:

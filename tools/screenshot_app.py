@@ -26,12 +26,13 @@ with sync_playwright() as p:
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.goto(URL, timeout=120000)
     pg.wait_for_selector("text=Clicked location", timeout=180000)
-    time.sleep(6)
+    time.sleep(10)  # online basemap tiles
     pg.screenshot(path=str(OUT / "app_1_map.png"))
     fr = pg.frame_locator("iframe[title='streamlit_folium.st_folium']").first
     fr.locator(".leaflet-container").click(position={"x": 420, "y": 300})
     pg.wait_for_selector("text=Predicted value", timeout=60000)
-    print("map click -> predicted:", pg.locator("[data-testid='stMetricValue']").first.inner_text())
+    print("map click -> predicted:", pg.locator("[data-testid='stMetric']", has_text="Predicted value")
+          .locator("[data-testid='stMetricValue']").first.inner_text())
     tabs = {"Fair-price check": "app_2_fair_price", "Best-value search": "app_3_best_value",
             "Scenarios": "app_4_scenarios", "Upload & retrain": "app_5_upload",
             "Download": "app_6_download", "Model & methods": "app_7_model"}
