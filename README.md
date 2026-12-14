@@ -1,7 +1,7 @@
 # A GIS and ML-Based Land Parcel Valuation System for Decision Support
 
 <!--BADGES-->
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25130860.svg)](https://doi.org/10.5281/zenodo.25130860)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25130859.svg)](https://doi.org/10.5281/zenodo.25130859)
 [![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://golbasi-land-valuation.streamlit.app)
 <!--/BADGES-->
 
@@ -18,7 +18,7 @@
 
 <!--LINKS-->
 🌐 **Hosted system:** https://golbasi-land-valuation.streamlit.app  
-📦 **Zenodo archive:** https://doi.org/10.5281/zenodo.25130860  
+📦 **Zenodo archive:** https://doi.org/10.5281/zenodo.25130859  
 💻 **GitHub:** https://github.com/wd52963/land-parcel-valuation
 <!--/LINKS-->
 
