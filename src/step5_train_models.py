@@ -22,8 +22,8 @@ from src import model_utils as M  # noqa: E402
 
 
 def main():
-    df = pd.read_csv(C.PROCESSED / "regression_dataset.csv")
-    df, X, y, _ = M.prepare_training(df)
+    raw = pd.read_csv(C.PROCESSED / "regression_dataset.csv")
+    df, X, y, _ = M.prepare_training(raw)  # 1st-99th percentile trim; fit_bundle(raw) repeats it -> same rows
     groups = M.spatial_groups(df["x"], df["y"])
     print(f"n = {len(df)}, features = {X.shape[1]}, spatial blocks ({C.BLOCK_SIZE_M} m) = {len(set(groups))}")
     plot_blocks(df, groups)
@@ -55,7 +55,7 @@ def main():
 
     win = comp.iloc[0]["Model"]
     b = best[win]
-    bundle = M.fit_bundle(df, win, b["params"], b["sp"], version=1,
+    bundle = M.fit_bundle(raw, win, b["params"], b["sp"], version=1,
                           note="initial model (spatial block CV)", extra={"comparison": comp.to_dict("records"),
                                  "oof_pred": dict(zip(df["id"], b["oof"]))})
     M.save_bundle(bundle)

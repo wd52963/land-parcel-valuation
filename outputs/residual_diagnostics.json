@@ -2,8 +2,8 @@
   "variable": "out-of-fold residual ln(asking) - ln(predicted)",
   "weights": "KNN k=8, row-standardised",
   "morans_I": -0.0013,
-  "p_value": 0.44,
-  "z_score": 0.069,
+  "p_value": 0.481,
+  "z_score": -0.008,
   "n": 294,
   "ratio_quantiles": {
     "0.1": 0.514,
