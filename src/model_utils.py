@@ -119,6 +119,7 @@ def validate_listings(df: pd.DataFrame) -> list[str]:
     if miss:
         return [f"Missing required column(s): {', '.join(miss)}. Download the template."]
     lon0, lat0, lon1, lat1 = C.BBOX
+    lo, hi = label_bounds()
     for i, r in df.iterrows():
         row = i + 2  # spreadsheet row number (header = row 1)
         if pd.isna(r["latitude"]) or pd.isna(r["longitude"]):
@@ -133,8 +134,10 @@ def validate_listings(df: pd.DataFrame) -> list[str]:
             errs.append(f"Row {row}: m2 must be a positive number.")
         if not (r["fiyat_tl"] > 0):
             errs.append(f"Row {row}: fiyat_tl must be a positive number.")
-        elif r["m2"] > 0 and not (10 <= r["fiyat_tl"] / r["m2"] <= 1_000_000):
-            errs.append(f"Row {row}: unit price {r['fiyat_tl'] / r['m2']:.0f} TL/m² is implausible.")
+        elif r["m2"] > 0 and not (lo <= r["fiyat_tl"] / r["m2"] <= hi):
+            errs.append(f"Row {row}: unit price {r['fiyat_tl'] / r['m2']:,.0f} TL/m² is outside the range used for "
+                        f"training ({lo:,.0f}–{hi:,.0f} TL/m², 1st–99th percentile of the collected listings); "
+                        "check m2 and fiyat_tl.")
     return errs
 
 
@@ -224,9 +227,17 @@ def cross_validate(name, params, X, y_log, groups=None, n_splits=C.N_FOLDS):
     return metrics(np.exp(y_log), np.exp(oof)), np.exp(oof)
 
 
+def label_bounds() -> tuple[float, float]:
+    """Plausible TL/m² range = 1st-99th percentile of the ORIGINAL collected listings.
+    Fixed, so that uploaded listings can never push original listings out of the training data."""
+    base = pd.read_csv(C.PROCESSED / "regression_dataset.csv", usecols=["unit_tl_m2"])["unit_tl_m2"].dropna()
+    lo, hi = base.quantile([0.01, 0.99])
+    return float(lo), float(hi)
+
+
 def prepare_training(df: pd.DataFrame):
     df = df.dropna(subset=["unit_tl_m2", "x", "y"]).copy()
-    lo, hi = df["unit_tl_m2"].quantile([0.01, 0.99])  # trim extreme typos / outliers
+    lo, hi = label_bounds()  # trim extreme typos / outliers (fixed limits, see label_bounds)
     df = df[(df["unit_tl_m2"] >= lo) & (df["unit_tl_m2"] <= hi)]
     X, med = build_X(df)
     return df, X, np.log(df["unit_tl_m2"].values), med

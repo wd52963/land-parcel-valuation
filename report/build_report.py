@@ -162,8 +162,10 @@ and Kimden were recorded. {loc['text']} The URL and
 were filled with the median during modelling, so these two variables carry almost no information (SHAP ≈ 0); this is
 reported as a data limitation and the emsal scenario of the application explains it to the user.
 
-**Label.** unit_tl_m2 = Fiyat / m². Values outside the 1st–99th percentile were removed as likely typing errors / outliers
-before modelling.
+**Label.** unit_tl_m2 = Fiyat / m². Values outside the 1st–99th percentile of the collected listings
+({M.label_bounds()[0]:,.0f}–{M.label_bounds()[1]:,.0f} TL/m²) were removed as likely typing errors / outliers before modelling.
+The same fixed limits are used when the model is retrained with uploaded listings (uploads outside them are rejected
+with a message), so new data can never push original listings out of the training set.
 
 {md_table(by_imar, 0)}
 
@@ -303,7 +305,8 @@ only and not an official appraisal by a licensed valuation expert. Current model
   emsal and gabari were rarely stated, so their effect could not be learned; the number of listings ({len(pts)}) limits
   the model for rare zoning classes; the value map assumes a reference parcel (Figure 9 shows the zoning effect).
 * Future work: add transaction data (TKGM), listings with emsal/gabari from municipal zoning plans, mahalle-level indices,
-  temporal updating and model-based prediction intervals (e.g. quantile regression).""")}
+  temporal updating with inflation-adjusted prices (the fixed TL/m² plausibility limits must then be updated)
+  and model-based prediction intervals (e.g. quantile regression).""")}
 
 ## 9. Links
 
