@@ -331,17 +331,23 @@ def assemble_training_data() -> pd.DataFrame:
     return pd.concat([base.reset_index(drop=True), feats], axis=1)
 
 
-def retrain(old_bundle, note="retrained with uploaded data"):
+def retrain(old_bundle, note="retrained with uploaded data", progress=None):
+    """progress(step, text): optional callback so the app can show which step is running."""
+    say = progress or (lambda step, text: None)
+    say(1, "Joining listings with features")
     df_all = assemble_training_data()
     df, X, y, _ = prepare_training(df_all)
     groups = spatial_groups(df["x"], df["y"])
+    say(2, f"Spatial block cross-validation ({C.N_FOLDS} folds, {len(df)} listings)")
     sp, oof = cross_validate(old_bundle["model_name"], old_bundle["params"], X, y, groups)
     reg = load_registry()
     new_v = max(e["version"] for e in reg["versions"]) + 1
+    say(3, f"Training the final model v{new_v}")
     b = fit_bundle(df_all, old_bundle["model_name"], old_bundle["params"], sp, version=new_v, note=note,
                    extra={"comparison": old_bundle.get("comparison"),
                           "oof_pred": dict(zip(df["id"], oof))})
     save_bundle(b)
+    say(4, f"Predicting every {C.GRID_RES_M} m grid cell and writing the value / price-index maps")
     run_value_mapping(b)
     return b
 

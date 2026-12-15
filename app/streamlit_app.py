@@ -668,17 +668,31 @@ with tabs[4]:
     n_up = len(pd.read_csv(C.UPLOADS / "new_listings.csv")) if (C.UPLOADS / "new_listings.csv").exists() else 0
     st.write(f"Current model **{B['model_name']} v{version}** ({B['trained_at']}), trained on {B['n_train']} "
              f"listings. Uploaded listings waiting: **{n_up}**.")
+    st.caption("Retraining re-runs the spatial cross-validation, refits the model and re-predicts the whole "
+               f"{C.GRID_RES_M} m grid: about 1 minute locally and 3–5 minutes on the free hosted server.")
     if st.button("🔁 Retrain, re-predict and regenerate maps", type="primary"):
-        with st.spinner("Spatial cross-validation + training + grid prediction …"):
+        import time
+        t0 = time.time()
+        bar = st.progress(0.0, text="Starting …")
+        with st.status("Retraining the model …", expanded=True) as status:
+            def progress(step, text, total=5):
+                status.update(label=f"Step {step}/{total - 1}: {text} …")
+                st.write(f"**{step}/{total - 1}** · {text} … _(started at {time.time() - t0:,.0f} s)_")
+                bar.progress((step - 1) / (total - 1), text=f"Step {step}/{total - 1}: {text}")
             old = B
-            nb = M.retrain(old, note=f"retrained with {n_up} uploaded listings")
+            nb = M.retrain(old, note=f"retrained with {n_up} uploaded listings", progress=progress)
+            bar.progress(1.0, text=f"Done in {time.time() - t0:,.0f} s")
+            status.update(label=f"Model v{nb['version']} ready ({time.time() - t0:,.0f} s)", state="complete",
+                          expanded=False)
         st.cache_data.clear(); st.cache_resource.clear()
         st.session_state["last_retrain"] = (old["version"], nb["version"])
+        st.session_state["last_retrain_s"] = time.time() - t0
         st.rerun()
     if "last_retrain" in st.session_state:
         o, n = st.session_state["last_retrain"]
         ob, nb = get_bundle(o), get_bundle(n)
-        st.success(f"Model updated v{o} → v{n}")
+        secs = st.session_state.get("last_retrain_s")
+        st.success(f"Model updated v{o} → v{n}" + (f" in {secs:,.0f} s" if secs else ""))
         cmp_ = pd.DataFrame({f"Before (v{o}, {ob['trained_at']})": {**ob["metrics_spatial_cv"], "n_train": ob["n_train"]},
                              f"After (v{n}, {nb['trained_at']})": {**nb["metrics_spatial_cv"], "n_train": nb["n_train"]}})
         st.dataframe(cmp_.round(3))
