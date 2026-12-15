@@ -289,14 +289,24 @@ def predict_grid(bundle, stack: dict, profile, ref: dict | None = None, override
     ref = {**bundle["reference"], **(ref or {})}
     shape = (profile["height"], profile["width"])
     layers = {**stack, **(overrides or {})}
-    flat = pd.DataFrame({b: layers[b].ravel() for b in C.STACK_BANDS})
-    valid = flat.notna().all(axis=1).values
-    for k, v in ref.items():
-        flat[k] = v
-    out = np.full(len(flat), np.nan, dtype="float32")
-    if valid.any():
-        out[valid] = predict_df(bundle, flat[valid])
+    bands = {b: np.asarray(layers[b]).ravel() for b in C.STACK_BANDS}  # views, no copy
+    valid = np.ones(shape[0] * shape[1], bool)
+    for a in bands.values():
+        valid &= ~np.isnan(a)
+    out = np.full(valid.size, np.nan, dtype="float32")
+    idx = np.flatnonzero(valid)
+    # predict in chunks: rows are independent (fixed medians / classes), so the result is identical,
+    # but peak memory stays small enough for a 1 GB hosting container
+    for s in range(0, idx.size, PREDICT_CHUNK):
+        ii = idx[s:s + PREDICT_CHUNK]
+        chunk = pd.DataFrame({b: a[ii] for b, a in bands.items()})
+        for k, v in ref.items():
+            chunk[k] = v
+        out[ii] = predict_df(bundle, chunk)
     return out.reshape(shape)
+
+
+PREDICT_CHUNK = 250_000
 
 
 def write_raster(arr, profile, path):
