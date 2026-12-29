@@ -5,7 +5,7 @@
 [![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://golbasi-land-valuation.streamlit.app)
 <!--/BADGES-->
 
-**Course:** CME434 Geographic Information Systems, Karabük University – Department of Computer Engineering
+**Course:** CME434 Geographic Information Systems – Department of Computer Engineering
 **Supervisor: Dr. Öğr. Üyesi Sohaib K. M. Abujayyab**
 
 <!--TEAM-->
