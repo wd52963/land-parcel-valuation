@@ -20,10 +20,14 @@ from src import model_utils as M  # noqa: E402
 PUBLIC_POINT_COLS = ["id", "latitude", "longitude", "ilan_tarihi", "imar_durumu", "m2", "fiyat_tl",
                      "unit_tl_m2", "emsal", "gabari", "tapu_durumu", "kimden"]
 
+REG_COLS = ["latitude", "longitude", "x", "y", "unit_tl_m2", "m2", "emsal", "gabari",
+            "imar_durumu", "tapu_durumu", "kimden"] + C.STACK_BANDS
+
 
 def main():
     raw = M.load_raw_listings()
-    df = M.clean_listings(raw)
+    cor = M.load_corrections()
+    df = M.correct_areas(M.clean_listings(raw), cor)
     errs = M.validate_listings(df)
     if errs:
         print("VALIDATION PROBLEMS (fix in listings.csv):\n  " + "\n  ".join(errs[:50]))
@@ -45,17 +49,24 @@ def main():
     if bad.any():
         print(f"! {bad.sum()} listings fall outside the feature stack and are dropped")
         ds = ds[~bad].reset_index(drop=True)
+    n1 = len(ds)
+    ds = M.drop_reposts(ds)  # ids stay as assigned, so they still match the private appendix
+    n2 = len(ds)
+    ds = M.drop_buildings(ds, cor)  # after the reposts, so a second advert of a removed parcel does not come back
+    print(f"{n1 - n2} reposted adverts and {n2 - len(ds)} listings with a building removed, {len(ds)} parcels left")
 
     # ---------------- private (keeps ilan_no + url) ----------------
     priv_cols = ["id", "ilan_no", "ilan_tarihi", "url"] + [c for c in PUBLIC_POINT_COLS if c not in
                                                            ("id", "ilan_tarihi")]
     ds[priv_cols].to_csv(C.DATA / "private" / "value_points_private.csv", index=False, encoding="utf-8-sig")
-    reg_cols = ["latitude", "longitude", "x", "y", "unit_tl_m2", "m2", "emsal", "gabari",
-                "imar_durumu", "tapu_durumu", "kimden"] + C.STACK_BANDS
-    ds[["ilan_no"] + reg_cols].to_csv(C.DATA / "private" / "regression_dataset_private.csv", index=False,
+    ds[["ilan_no"] + REG_COLS].to_csv(C.DATA / "private" / "regression_dataset_private.csv", index=False,
                                       encoding="utf-8-sig")
 
-    # ---------------- public ----------------
+    write_public(ds)
+
+
+def write_public(ds):
+    """Public files: anonymous id, no İlan No, no URL."""
     ds[PUBLIC_POINT_COLS].to_csv(C.PROCESSED / "value_points.csv", index=False, encoding="utf-8-sig")
     gdf = gpd.GeoDataFrame(ds[PUBLIC_POINT_COLS + ["x", "y"] + C.STACK_BANDS],
                            geometry=gpd.points_from_xy(ds.longitude, ds.latitude), crs=4326)
@@ -65,7 +76,7 @@ def main():
     shp.columns = [c[:10] for c in shp.columns]  # shapefile 10-char limit (see data_dictionary)
     (C.PROCESSED / "shp").mkdir(exist_ok=True)
     shp.to_file(C.PROCESSED / "shp" / "value_points.shp", encoding="utf-8")
-    ds[["id"] + reg_cols].to_csv(C.PROCESSED / "regression_dataset.csv", index=False, encoding="utf-8-sig")
+    ds[["id"] + REG_COLS].to_csv(C.PROCESSED / "regression_dataset.csv", index=False, encoding="utf-8-sig")
     write_dictionary()
     print("Saved value_points (csv/geojson/gpkg/shp) + regression_dataset.csv")
     print(ds["unit_tl_m2"].describe().round(0).to_string())

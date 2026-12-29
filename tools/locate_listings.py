@@ -4,6 +4,7 @@ You look at each listing yourself (Emlakjet page / TKGM Parsel Sorgu in your bro
 parcel on a satellite map. The tool only saves your clicks - it never opens or reads any website.
 
     streamlit run tools/locate_listings.py
+    streamlit run tools/locate_listings.py -- new_listings.xlsx     (another workbook in data/private)
 
 Clicks are saved to data/private/coords_<your name>.csv (one file per person, so two people can
 work at the same time on different row ranges). src/model_utils.load_raw_listings() merges these
@@ -26,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import config as C  # noqa: E402
 
-XLSX = C.DATA / "private" / "listings.xlsx"
+XLSX = C.DATA / "private" / (sys.argv[1] if len(sys.argv) > 1 else "listings.xlsx")
 PLACES = C.DATA / "layers" / "places.geojson"
 ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/{}/MapServer/tile/{{z}}/{{y}}/{{x}}"
 

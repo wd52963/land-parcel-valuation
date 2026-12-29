@@ -109,6 +109,21 @@ def clean_listings(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def drop_reposts(df: pd.DataFrame) -> pd.DataFrame:
+    """Keep one row per parcel that was advertised more than once: same price and area within C.REPOST_DIST_M.
+    The newest advert is kept (the first row when there are no dates). Needs x, y in metres."""
+    d = df.sort_values("ilan_tarihi", ascending=False, kind="stable") if "ilan_tarihi" in df else df
+    drop = []
+    for _, g in d.groupby([d["m2"].round(1), (d["unit_tl_m2"] * d["m2"]).round(-1)]):
+        kept = []
+        for i, x, y in zip(g.index, g["x"], g["y"]):
+            if any(np.hypot(x - a, y - b) <= C.REPOST_DIST_M for a, b in kept):
+                drop.append(i)
+            else:
+                kept.append((x, y))
+    return df.drop(index=drop).reset_index(drop=True)
+
+
 REQUIRED_COLS = ["latitude", "longitude", "imar_durumu", "m2", "fiyat_tl"]
 
 
@@ -196,13 +211,13 @@ def tuning_trials(name, n_iter):
                                      for p in sampled]
 
 
-def make_model(name: str, params: dict):
+def make_model(name: str, params: dict, n_jobs: int = -1):
     if name == "RandomForest":
-        return RandomForestRegressor(random_state=C.RANDOM_STATE, n_jobs=-1, **params)
+        return RandomForestRegressor(random_state=C.RANDOM_STATE, n_jobs=n_jobs, **params)
     if name == "XGBoost":
-        return XGBRegressor(random_state=C.RANDOM_STATE, n_jobs=-1, tree_method="hist", **params)
+        return XGBRegressor(random_state=C.RANDOM_STATE, n_jobs=n_jobs, tree_method="hist", **params)
     if name == "LightGBM":
-        return LGBMRegressor(random_state=C.RANDOM_STATE, n_jobs=-1, verbose=-1, **params)
+        return LGBMRegressor(random_state=C.RANDOM_STATE, n_jobs=n_jobs, verbose=-1, **params)
     raise ValueError(name)
 
 
@@ -268,6 +283,25 @@ def predict_df(bundle, df: pd.DataFrame) -> np.ndarray:
     return np.exp(bundle["model"].predict(X[bundle["features"]]))
 
 
+# --------------------------------------------------------------------------- fair-price range
+def usable_ratios(ratio: pd.Series) -> pd.Series:
+    """asking ÷ out-of-fold prediction without the implausible 'Check data' cases."""
+    return ratio[ratio.between(*C.SUSPECT_RATIO)]
+
+
+def fair_range(ratios: pd.Series, coverage: float = C.FAIR_COVERAGE) -> tuple[float, float]:
+    """Ratios containing the middle `coverage` share of the listings: a price is only called under- or
+    overpriced when it deviates more than the model's own typical error."""
+    lo, hi = ratios.quantile([(1 - coverage) / 2, (1 + coverage) / 2])
+    return float(lo), float(hi)
+
+
+def price_label(r: float, rng: tuple[float, float]) -> str:
+    if not C.SUSPECT_RATIO[0] <= r <= C.SUSPECT_RATIO[1]:
+        return "Check data"  # far outside the model's error -> probably a share price, typo or special case
+    return "Underpriced" if r < rng[0] else ("Overpriced" if r > rng[1] else "Fair")
+
+
 # --------------------------------------------------------------------------- registry
 def load_registry() -> dict:
     if C.REGISTRY.exists():
@@ -296,12 +330,13 @@ def load_bundle(version=None):
 
 # --------------------------------------------------------------------------- grid prediction
 def predict_grid(bundle, stack: dict, profile, ref: dict | None = None, overrides: dict | None = None):
-    """Predict TL/m² for every grid cell for a reference parcel. overrides = replaced stack bands."""
+    """Predict TL/m² for a reference parcel in every grid cell inside the district, except water (others = NaN).
+    overrides = replaced stack bands."""
     ref = {**bundle["reference"], **(ref or {})}
     shape = (profile["height"], profile["width"])
     layers = {**stack, **(overrides or {})}
     bands = {b: np.asarray(layers[b]).ravel() for b in C.STACK_BANDS}  # views, no copy
-    valid = np.ones(shape[0] * shape[1], bool)
+    valid = F.valued_mask(layers["landcover"], profile).ravel()
     for a in bands.values():
         valid &= ~np.isnan(a)
     out = np.full(valid.size, np.nan, dtype="float32")
@@ -320,11 +355,12 @@ def predict_grid(bundle, stack: dict, profile, ref: dict | None = None, override
 PREDICT_CHUNK = 250_000
 
 
-def write_raster(arr, profile, path):
+def write_raster(arr, profile, path, **tags):
     p = profile.copy()
     p.update(count=1, dtype="float32", nodata=np.nan, compress="deflate")
     with rasterio.open(path, "w", **p) as dst:
         dst.write(arr.astype("float32"), 1)
+        dst.update_tags(**tags)
 
 
 def run_value_mapping(bundle, out_dir: Path = C.OUTPUTS):
@@ -332,8 +368,8 @@ def run_value_mapping(bundle, out_dir: Path = C.OUTPUTS):
     pred = predict_grid(bundle, stack, profile)
     med = np.nanmedian(pred)
     index = pred / med * 100
-    write_raster(pred, profile, out_dir / "value_map_tl_m2.tif")
-    write_raster(index, profile, out_dir / "price_index.tif")
+    write_raster(pred, profile, out_dir / "value_map_tl_m2.tif", MODEL_VERSION=bundle["version"])
+    write_raster(index, profile, out_dir / "price_index.tif", MODEL_VERSION=bundle["version"])
     return pred, index, med
 
 
@@ -349,7 +385,7 @@ def assemble_training_data() -> pd.DataFrame:
             "imar_durumu", "tapu_durumu", "kimden"]
     base = base[keep]
     feats = F.sample_stack(base["longitude"].values, base["latitude"].values)
-    return pd.concat([base.reset_index(drop=True), feats], axis=1)
+    return drop_reposts(pd.concat([base.reset_index(drop=True), feats], axis=1))
 
 
 def retrain(old_bundle, note="retrained with uploaded data", progress=None):
@@ -394,11 +430,36 @@ def _merge_located(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def load_corrections() -> pd.DataFrame:
+    """Manual corrections found when a listing page was checked again: data/private/corrections.csv
+    (ilan_no, action = "remove" or "m2", value, reason). The entry workbooks themselves are not changed."""
+    p = C.DATA / "private" / "corrections.csv"
+    cols = ["ilan_no", "action", "value"]
+    return pd.read_csv(p, dtype=str, encoding="utf-8-sig") if p.exists() else pd.DataFrame(columns=cols, dtype=str)
+
+
+def correct_areas(df: pd.DataFrame, cor: pd.DataFrame) -> pd.DataFrame:
+    """Replace wrongly typed areas and update the unit price."""
+    fix = cor[cor["action"] == "m2"].set_index("ilan_no")["value"].astype(float)
+    new = df["ilan_no"].astype(str).str.strip().map(fix)
+    df = df.assign(m2=new.fillna(df["m2"]))
+    return df.assign(unit_tl_m2=df["fiyat_tl"] / df["m2"])
+
+
+def drop_buildings(df: pd.DataFrame, cor: pd.DataFrame) -> pd.DataFrame:
+    """Remove the listings marked "remove": their price also pays for a building, so it is not a land price."""
+    out = set(cor.loc[cor["action"] == "remove", "ilan_no"])
+    return df[~df["ilan_no"].astype(str).str.strip().isin(out)].reset_index(drop=True)
+
+
 def load_raw_listings() -> pd.DataFrame:
-    """Private listings: data/private/listings.xlsx (entry workbook) if it has rows, else listings.csv."""
+    """Private listings: data/private/listings.xlsx (entry workbook) if it has rows, else listings.csv.
+    Rows of new_listings.xlsx (collected later) are added after them, so the older ids do not change."""
     xlsx = C.DATA / "private" / "listings.xlsx"
     if xlsx.exists():
-        df = pd.read_excel(xlsx, sheet_name="listings", dtype=str, skiprows=[1])  # row 2 = help text
+        books = [p for p in (xlsx, xlsx.with_name("new_listings.xlsx")) if p.exists()]
+        df = pd.concat([pd.read_excel(p, sheet_name="listings", dtype=str, skiprows=[1]) for p in books],  # row 2 = help
+                       ignore_index=True)
         df = df.loc[:, ~df.columns.str.startswith("unit_tl_m2")]
         df = df.dropna(how="all", subset=[c for c in ("ilan_no", "latitude", "fiyat_tl") if c in df])
         if len(df):

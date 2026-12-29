@@ -1,6 +1,8 @@
 # PRIVATE listing data (İlan No + URL) - never publish (course rule)
 data/private/
 report/output/
+# app password (ADMIN_PASSWORD)
+.streamlit/secrets.toml
 # local / caches
 __pycache__/
 *.pyc

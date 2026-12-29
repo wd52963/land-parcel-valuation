@@ -21,6 +21,7 @@ from shapely.geometry import LineString, Point, Polygon
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import config as C  # noqa: E402
+from src import features as F  # noqa: E402
 
 OVERPASS = ["https://overpass-api.de/api/interpreter",  # main server, then a public mirror
             "https://overpass.private.coffee/api/interpreter"]
@@ -35,6 +36,9 @@ QUERIES = {
 }
 
 
+# only what describes the type of feature is stored: no phone numbers, e-mails, addresses or operators
+KEEP_TAGS = ("amenity", "healthcare", "highway", "railway", "public_transport", "leisure", "natural", "water", "waterway", "name")
+
 def overpass(parts, bbox):
     s, w, n, e = bbox[1], bbox[0], bbox[3], bbox[2]
     parts = [parts] if isinstance(parts, str) else parts
@@ -42,7 +46,7 @@ def overpass(parts, bbox):
     q = f"[out:json][timeout:180];({body});out geom;"
     for attempt in range(6):
         r = requests.post(OVERPASS[attempt % 2], data={"data": q}, timeout=240,
-                          headers={"User-Agent": "cme434-land-valuation-student-project"})
+                          headers={"User-Agent": "python-requests (land valuation script)"})
         if r.status_code == 200:
             try:
                 return r.json()["elements"]
@@ -69,18 +73,34 @@ def to_geom(el):
     return None
 
 
+def save_district():
+    """District boundary (admin_level=6) -> data/layers/district.geojson, used to clip the value maps."""
+    from shapely.ops import polygonize, unary_union
+    els = overpass(f'relation["boundary"="administrative"]["admin_level"="6"]["name"="{C.DISTRICT_NAME}"]', C.BBOX)
+    if len(els) != 1:
+        raise RuntimeError(f"Expected one OSM district named {C.DISTRICT_NAME}, found {len(els)}")
+    lines = [LineString([(p["lon"], p["lat"]) for p in m["geometry"]]) for m in els[0]["members"]
+             if m["type"] == "way" and m.get("role") in ("outer", "") and len(m.get("geometry", [])) >= 2]
+    poly = unary_union(list(polygonize(unary_union(lines))))
+    if poly.is_empty:
+        raise RuntimeError("The OSM district boundary is not closed")
+    gpd.GeoDataFrame([{"osm_id": f"relation/{els[0]['id']}", "name": C.DISTRICT_NAME,
+                       "source": "OpenStreetMap contributors (ODbL)", "download_date": date.today().isoformat()}],
+                     geometry=[poly], crs=4326).to_file(C.DISTRICT, driver="GeoJSON")
+    print("saved", C.DISTRICT)
+
+
 def main():
-    # small buffer so features just outside the bbox still count
-    b = C.BBOX
-    bbox = (b[0] - 0.03, b[1] - 0.03, b[2] + 0.03, b[3] + 0.03)
+    # margin per layer, so that the nearest feature outside the study area still counts
+    boxes = {k: F.osm_box(k) for k in QUERIES}
     meta = {"source": "OpenStreetMap contributors via Overpass API (ODbL)",
-            "download_date": date.today().isoformat(), "bbox": bbox, "layers": {}}
+            "download_date": date.today().isoformat(), "bbox": boxes, "layers": {}}
     tmp = C.OSM_GPKG.with_suffix(".part.gpkg")  # write here, replace the old file only when all layers are in
     if tmp.exists():
         tmp.unlink()
     for name, q in QUERIES.items():
-        els = overpass(q, bbox)
-        rows = [{"osm_id": f"{e['type']}/{e['id']}", "tag": json.dumps(e.get("tags", {}), ensure_ascii=False)[:250],
+        els = overpass(q, boxes[name])
+        rows = [{"osm_id": f"{e['type']}/{e['id']}", "tag": json.dumps({k: v for k, v in e.get("tags", {}).items() if k in KEEP_TAGS}, ensure_ascii=False),
                  "geometry": to_geom(e)} for e in els]
         rows = [r for r in rows if r["geometry"] is not None]
         gdf = gpd.GeoDataFrame(rows, geometry="geometry", crs=4326).to_crs(C.CRS_PROJECTED)
@@ -91,6 +111,7 @@ def main():
     tmp.replace(C.OSM_GPKG)
     (C.LAYERS / "osm_metadata.json").write_text(json.dumps(meta, indent=2))
     print("saved", C.OSM_GPKG)
+    save_district()
 
 
 if __name__ == "__main__":

@@ -4,12 +4,12 @@
     {
       "version": 1,
       "model": "LightGBM",
-      "trained_at": "2026-12-12 20:05",
+      "trained_at": "2026-12-29 04:43",
       "n_train": 294,
-      "cv_R2": 0.7165,
-      "cv_RMSE": 4685.89,
-      "cv_MAE": 2247.0,
-      "cv_MAPE_%": 54.138,
+      "cv_R2": 0.6857,
+      "cv_RMSE": 4585.4669,
+      "cv_MAE": 2066.9758,
+      "cv_MAPE_%": 50.4804,
       "note": "initial model (spatial block CV)"
     }
   ]

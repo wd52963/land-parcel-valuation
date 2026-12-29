@@ -22,10 +22,11 @@ ZENODO_DOI = "10.5281/zenodo.25130859"  # concept DOI: always resolves to the la
 
 STUDY_AREA_NAME = "Gölbaşı, Ankara"
 # lon_min, lat_min, lon_max, lat_max  (keep identical to gee/export_features.js)
-BBOX = (32.55, 39.38, 33.08, 39.88)  # whole Gölbaşı district
+BBOX = (32.55, 39.38, 33.08, 39.88)  # extent of the feature layers; maps are clipped to DISTRICT_NAME
+DISTRICT_NAME = "Gölbaşı"               # OSM name of the admin_level=6 boundary used to clip the maps
 CITY_CENTRE = (32.8030, 39.7900)          # lon, lat of the district centre (belediye)
 CRS_PROJECTED = "EPSG:32636"              # UTM zone 36N (use 32635 west of 30°E, 32637 east of 36°E)
-LISTING_COLLECTION_PERIOD = ("2026-12-08", "2026-12-12")  # manual collection on emlakjet.com
+LISTING_COLLECTION_PERIOD = ("2026-12-08", "2026-12-29")  # manual collection on emlakjet.com
 LISTING_SOURCE = "emlakjet.com"            # website the listings were read from (manually)
 S2_PERIOD = ("2026-06-01", "2026-11-30")   # Sentinel-2 composite period (= START/END in the GEE script)
 VIIRS_PERIOD = "last 12 months available at export (printed in GEE console, e.g. 2025-11 → 2026-10)"
@@ -39,7 +40,9 @@ FOCAL_RADIUS_M = 150       # remote-sensing "mean around each point" radius
 BLOCK_SIZE_M = 2000        # spatial block size for block cross-validation
 N_FOLDS = 5
 TUNING_ITER = 20         # random hyper-parameter configurations per model (+1 default baseline)
-FAIR_BAND = 0.15           # ±15 % fair-price band
+LOW_CONF_DIST_M = 2000     # farther than this (= one CV block) from every listing -> drawn faded, "low confidence"
+REPOST_DIST_M = 30         # same price + area within this distance = the same parcel advertised twice
+FAIR_COVERAGE = 0.50       # 'Fair' = middle 50 % of asking ÷ out-of-fold prediction, i.e. the model's own typical error
 SUSPECT_RATIO = (1 / 3, 3.0)  # asking ÷ predicted outside this range -> 'Check data' (likely share price / typo)
 # Price-index classes (median = 100). Ratio-symmetric breaks (×0.5, ×0.8, ×1.25, ×2) because land prices
 # span two orders of magnitude between the town and rural fields.
@@ -67,6 +70,9 @@ GEE_BANDS = ["ndvi", "ndbi", "mndwi", "viirs", "elevation", "slope",
 FOCAL_BANDS = ["ndvi", "ndbi", "mndwi", "viirs", "elevation", "slope", "built", "built_change"]
 # OSM layers -> distance features
 OSM_LAYERS = ["main_road", "transport", "school", "hospital", "park", "water"]
+# Download margin around BBOX (degrees): the nearest facility of a cell near the edge can lie outside BBOX.
+# Rare facilities need a wide margin; src/step2 checks that every margin is large enough.
+OSM_MARGIN_DEG = {"main_road": 0.15, "transport": 0.12, "school": 0.25, "hospital": 0.50, "park": 0.20, "water": 0.15}
 
 RS_FEATURES = ["ndvi", "ndbi", "mndwi", "viirs", "elevation", "slope",
                "builtup_share", "built_change", "landcover"]
@@ -77,6 +83,7 @@ STACK_BANDS = RS_FEATURES + DIST_FEATURES
 STACK_SCALE = {"ndvi": 1000, "ndbi": 1000, "mndwi": 1000, "viirs": 100, "elevation": 10, "slope": 100,
                "builtup_share": 1000, "built_change": 10, "landcover": 1}
 STACK_NODATA = -2147483648
+WATER_CLASS = 80           # ESA WorldCover "permanent water bodies": not valued
 AD_NUMERIC = ["log_area", "emsal", "gabari"]
 AD_CATEGORICAL = {"imar_durumu": IMAR_CLASSES, "tapu_durumu": TAPU_CLASSES, "kimden": KIMDEN_CLASSES}
 
@@ -92,6 +99,7 @@ GEE_TIF = LAYERS / "gee_features.tif"
 S2_RGB_TIF = LAYERS / "s2_rgb.tif"
 OSM_GPKG = LAYERS / "osm_layers.gpkg"
 STACK_TIF = LAYERS / "feature_stack.tif"
+DISTRICT = LAYERS / "district.geojson"      # district boundary (OSM), clips the value maps
 PROCESSED = DATA / "processed"
 UPLOADS = PROCESSED / "uploads"
 MODELS = ROOT / "models"

@@ -1,18 +1,18 @@
 {
   "variable": "out-of-fold residual ln(asking) - ln(predicted)",
   "weights": "KNN k=8, row-standardised",
-  "morans_I": -0.0013,
-  "p_value": 0.481,
-  "z_score": -0.008,
+  "morans_I": 0.0058,
+  "p_value": 0.35,
+  "z_score": 0.334,
   "n": 294,
   "ratio_quantiles": {
-    "0.1": 0.514,
-    "0.25": 0.675,
-    "0.5": 0.935,
-    "0.75": 1.306,
-    "0.9": 1.697
+    "0.1": 0.535,
+    "0.25": 0.706,
+    "0.5": 0.988,
+    "0.75": 1.311,
+    "0.9": 1.797
   },
-  "share_within_15pct": 0.18,
-  "share_within_30pct": 0.442,
+  "share_within_15pct": 0.238,
+  "share_within_30pct": 0.459,
   "n_check_data": 24
 }

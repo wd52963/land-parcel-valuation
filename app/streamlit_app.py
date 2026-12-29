@@ -4,8 +4,10 @@ Fully standalone backend: model, data, feature layers, upload, retraining, predi
 and map generation all run locally. No GEE / Google Maps / external data APIs.
 Run:  streamlit run app/streamlit_app.py
 """
+import hmac
 import io
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -109,15 +111,10 @@ def listings_with_predictions(version, mtime):
     df["pred_tl_m2"] = [oof.get(i, p) for i, p in zip(df["id"], pred_in)]
     df["fiyat_tl"] = df["unit_tl_m2"] * df["m2"]
     df["ratio"] = df["unit_tl_m2"] / df["pred_tl_m2"]
-    df["value_class"] = df["ratio"].map(price_label)
-    return df
-
-
-def price_label(r, band=None):
-    band = C.FAIR_BAND if band is None else band
-    if r < C.SUSPECT_RATIO[0] or r > C.SUSPECT_RATIO[1]:
-        return "Check data"  # far outside the model's error -> probably a share price, typo or special case
-    return "Underpriced" if r < 1 - band else ("Overpriced" if r > 1 + band else "Fair")
+    ratios = M.usable_ratios(df.loc[df["id"].isin(oof), "ratio"])  # honest (out-of-fold) errors only
+    rng = M.fair_range(ratios)
+    df["value_class"] = df["ratio"].map(lambda r: M.price_label(r, rng))
+    return df, ratios
 
 
 CLASS_COLORS = {"Underpriced": "#1a9641", "Fair": "#fdae61", "Overpriced": "#d7191c", "Check data": "#7f7f7f"}
@@ -125,9 +122,10 @@ CLASS_COLORS = {"Underpriced": "#1a9641", "Fair": "#fdae61", "Overpriced": "#d71
 
 def pred_range(unit_pred):
     """Empirical uncertainty: spread of (asking ÷ out-of-fold prediction) over the training listings."""
-    q = LIST.loc[LIST["value_class"] != "Check data", "ratio"].quantile([0.10, 0.25, 0.75, 0.90])
-    return {"p25": unit_pred * q[0.25], "p75": unit_pred * q[0.75], "p10": unit_pred * q[0.10],
-            "p90": unit_pred * q[0.90]}
+    (p25, p75), (p10, p90) = M.fair_range(RATIOS, 0.5), M.fair_range(RATIOS, 0.8)
+    return {"p25": unit_pred * p25, "p75": unit_pred * p75, "p10": unit_pred * p10, "p90": unit_pred * p90}
+
+
 INDEX_CLASSES = C.INDEX_CLASSES
 INDEX_CMAP = matplotlib.colors.ListedColormap(C.INDEX_COLORS, name="index_classes")
 if "index_classes" not in matplotlib.colormaps:
@@ -140,10 +138,12 @@ def index_legend_html():
         for (name, _, _), col in zip(C.INDEX_CLASSES, C.INDEX_COLORS))
 
 
-def colorize(arr, cmap, vmin, vmax):
+def colorize(arr, cmap, vmin, vmax, low=None):
     norm = np.clip((arr - vmin) / (vmax - vmin), 0, 1)
     rgba = (matplotlib.colormaps[cmap](np.nan_to_num(norm)) * 255).astype("uint8")
     rgba[..., 3] = np.where(np.isfinite(arr), 190, 0)
+    if low is not None:
+        rgba[..., 3] = np.where(low > 0.5, rgba[..., 3] * 0.35, rgba[..., 3])  # far from every listing
     return rgba
 
 
@@ -182,16 +182,17 @@ BASEMAPS = ["Streets (online tiles)", "Satellite imagery (online tiles)",
 
 
 @st.cache_data(max_entries=64)
-def grid_overlay_url(a84, lat_bounds, cmap, vmin, vmax):
+def grid_overlay_url(a84, lat_bounds, cmap, vmin, vmax, low84=None):
     """Colour + Web-Mercator-stretch + PNG-encode a grid once; reruns reuse the data URL."""
     from folium.utilities import image_to_url, mercator_transform
-    return image_to_url(mercator_transform(colorize(a84, cmap, vmin, vmax), lat_bounds, origin="upper"),
+    return image_to_url(mercator_transform(colorize(a84, cmap, vmin, vmax, low84), lat_bounds, origin="upper"),
                         origin="upper")
 
 
 def add_grid(m, arr, profile, key, cmap, vmin, vmax, caption, name, legend=True):
     a84, bounds = to_wgs84(arr, profile, key)
-    url = grid_overlay_url(a84, (bounds[0][0], bounds[1][0]), cmap, float(vmin), float(vmax))
+    low84 = to_wgs84(LOW_CONF.astype("float32"), profile, "low")[0] if FADE else None
+    url = grid_overlay_url(a84, (bounds[0][0], bounds[1][0]), cmap, float(vmin), float(vmax), low84)
     folium.raster_layers.ImageOverlay(url, bounds=bounds, name=name, opacity=GRID_OPACITY).add_to(m)
     if not legend:
         return
@@ -223,9 +224,42 @@ def add_listings(m, df, label_col="value_class"):
     ).add_to(m)
 
 
+@st.cache_data
+def low_confidence(version, mtime):
+    """Grid cells farther than C.LOW_CONF_DIST_M from every listing."""
+    lst, _ = listings_with_predictions(version, mtime)
+    return F.listing_distance(get_stack(mtime)[1], lst[["x", "y"]]) > C.LOW_CONF_DIST_M
+
+
+def warn_if_far(feats):
+    """Tell the user when a location is far from all listings."""
+    d = float(np.hypot(LIST["x"] - feats["x"].iloc[0], LIST["y"] - feats["y"].iloc[0]).min())
+    if d > C.LOW_CONF_DIST_M:
+        st.warning(f"Low confidence: the nearest listing is {d / 1000:.1f} km away.")
+
+
+def editing_allowed():
+    """Adding data and retraining change the model for every visitor, so a public server needs the team password."""
+    if st.get_option("server.address") in ("localhost", "127.0.0.1"):
+        return True  # only reachable from this computer
+    try:
+        pw = st.secrets.get("ADMIN_PASSWORD")
+    except Exception:  # noqa: BLE001  (no secrets file)
+        pw = None
+    pw = pw or os.environ.get("ADMIN_PASSWORD")
+    if not pw:
+        st.info("🔒 Adding data and retraining are locked on this server: no ADMIN_PASSWORD is set (see README). "
+                "You can still check a file against the template.")
+        return False
+    typed = st.text_input("🔒 Team password (needed to add data and retrain)", type="password")
+    if typed and not hmac.compare_digest(typed.encode(), str(pw).encode()):
+        st.error("Wrong password.")
+    return bool(typed) and hmac.compare_digest(typed.encode(), str(pw).encode())
+
+
 def legend_html():
     items = "".join(f"<span style='color:{c}'>●</span> {k} &nbsp;" for k, c in CLASS_COLORS.items())
-    return f"Listings (asking ÷ predicted, ±{C.FAIR_BAND:.0%}): {items}"
+    return f"Listings (asking ÷ predicted, fair = {FAIR[0]:.2f}–{FAIR[1]:.2f}): {items}"
 
 
 def parcel_inputs(key, b, show_price=False):
@@ -268,7 +302,7 @@ def before_after_figure(before, after, v_old, v_new):
 
 def predict_point(b, lat, lon, parcel):
     feats = F.sample_stack([lon], [lat])
-    if feats[C.STACK_BANDS].isna().all(axis=1).iloc[0]:
+    if not F.is_valued(feats):  # outside the district or water
         return None, feats
     row = feats.copy()
     for k, v in parcel.items():
@@ -286,7 +320,9 @@ version = reg["current"]
 B = get_bundle(version)
 MT = stack_mtime()
 STACK, PROFILE = get_stack(MT)
-LIST = listings_with_predictions(version, MT)
+LIST, RATIOS = listings_with_predictions(version, MT)
+FAIR = M.fair_range(RATIOS)
+LOW_CONF = low_confidence(version, MT)
 cv = B["metrics_spatial_cv"]
 
 st.sidebar.header("Map settings")
@@ -294,6 +330,9 @@ basemap = st.sidebar.radio("Basemap", BASEMAPS, help="Background only. All value
                            "and feature layers; the offline options need no internet.")
 GRID_OPACITY = st.sidebar.slider("Value layer opacity", 0.2, 1.0, 0.6, 0.05,
                                  help="Lower it to see streets and imagery under the value grid.")
+FADE = st.sidebar.checkbox("Fade low-confidence areas", True,
+                           help=f"More than {C.LOW_CONF_DIST_M / 1000:.0f} km from every listing: the model has no nearby "
+                                "prices to learn from.")
 st.sidebar.markdown(f"**Model:** {B['model_name']} v{B['version']} ({B['trained_at']})  \n"
                     f"Spatial-CV R² = {cv['R2']:.3f}, RMSE = {cv['RMSE']:,.0f} TL/m²  \n"
                     f"Trained on {B['n_train']} listings")
@@ -306,12 +345,21 @@ def morans_i():
     return json.loads(p.read_text()) if p.exists() else {}
 
 
+@st.cache_data
+def robustness():
+    p = C.OUTPUTS / "robustness.json"
+    return json.loads(p.read_text()) if p.exists() else None
+
+
 MI = morans_i()
+ROB = robustness()
 k1, k2, k3, k4, k5 = st.columns(5)
 k1.metric("Listings", f"{len(LIST):,}", help=f"Manually collected 'Satılık Arsa' listings, {C.STUDY_AREA_NAME}")
 k2.metric("Median asking price", f"{LIST['unit_tl_m2'].median():,.0f} TL/m²")
 k3.metric(f"Model accuracy ({B['model_name']})", f"R² {cv['R2']:.2f}",
-          help=f"Spatial block cross-validation; RMSE {cv['RMSE']:,.0f} TL/m²", delta=None)
+          help=f"Spatial block cross-validation; RMSE {cv['RMSE']:,.0f} TL/m²."
+               + (f" Stricter tests of model v1: R² {ROB['nested']['R2']:.2f} when tuning is kept separate from testing, "
+                  f"{ROB['blocks']['10 km']['R2_mean']:.2f} with 10 km blocks (far from known listings)." if ROB else ""))
 k4.metric("Spatial clustering", f"Moran's I {MI.get('morans_I', float('nan')):.2f}",
           help=f"Global Moran's I of ln(TL/m²), p = {MI.get('p_value', 'n/a')}")
 k5.metric("Sentinel-2 image", S2_DATE, help="Google Earth Engine export used for the remote-sensing features")
@@ -320,7 +368,7 @@ k5.metric("Sentinel-2 image", S2_DATE, help="Google Earth Engine export used for
 def download_files(version, mtime):
     """All download files for one model version, built once (not on every rerun)."""
     out = {}
-    lst = listings_with_predictions(version, mtime)
+    lst, _ = listings_with_predictions(version, mtime)
     cols = ["id", "latitude", "longitude", "imar_durumu", "m2", "fiyat_tl", "unit_tl_m2", "pred_tl_m2",
             "ratio", "value_class"]
     out["listings"] = lst[cols].to_csv(index=False).encode("utf-8-sig")
@@ -389,9 +437,10 @@ with tabs[0]:
             ref = {**B["reference"], "imar_durumu": map_imar}
             v, feats = predict_point(B, clk["lat"], clk["lng"], ref)
             if v is None:
-                st.info("Outside the study area.")
+                st.info(f"No value here: outside {C.STUDY_AREA_NAME} district, or water.")
             else:
                 st.metric("Predicted value", f"{v:,.0f} TL/m²", f"index {v / med * 100:.0f}")
+                warn_if_far(feats)
                 rg = pred_range(v)
                 st.markdown(f"Typical range (50 % of listings): **{rg['p25']:,.0f} – {rg['p75']:,.0f} TL/m²**  \n"
                             f"<small>80 %: {rg['p10']:,.0f} – {rg['p90']:,.0f} TL/m²</small>", unsafe_allow_html=True)
@@ -412,17 +461,22 @@ with tabs[0]:
             g1, g2 = st.columns(2)
             g1.metric("Underpriced", int(n_cls.get("Underpriced", 0)))
             g2.metric("Overpriced", int(n_cls.get("Overpriced", 0)))
-            g1.metric(f"Fair (±{C.FAIR_BAND:.0%})", int(n_cls.get("Fair", 0)))
+            g1.metric("Fair", int(n_cls.get("Fair", 0)))
             g2.metric("Check data", int(n_cls.get("Check data", 0)))
             st.caption(f"Price index 100 = study-area median of the value map ({med:,.0f} TL/m²). "
-                       "Listing classes compare asking prices with out-of-fold predictions.")
+                       f"Fair = asking price {FAIR[0]:.2f}–{FAIR[1]:.2f} times the out-of-fold prediction, the middle "
+                       f"{C.FAIR_COVERAGE:.0%} of listings (excluding 'Check data').")
 
 # --------------------------------------------------------------------------- 2. fair price
 with tabs[1]:
     st.markdown("Compare an **asking price** with the model's predicted value. "
-                f"Fair = within ±{C.FAIR_BAND:.0%} of the prediction.")
+                "**Fair** = within the model's own typical error, so only prices that stand out are "
+                "called underpriced or overpriced.")
     mode = st.radio("Input", ["Select an existing listing", "Enter a new parcel"], horizontal=True)
-    band = st.slider("Fair band (±%)", 5, 30, int(C.FAIR_BAND * 100)) / 100
+    cover = st.slider("Fair range: middle share of listings (%)", 50, 90, int(C.FAIR_COVERAGE * 100), 10,
+                      help="Higher = more cautious: fewer prices are called underpriced or overpriced.") / 100
+    fair = M.fair_range(RATIOS, cover)
+    st.caption(f"Fair = asking price between {fair[0]:.2f} and {fair[1]:.2f} times the predicted value.")
     if mode.startswith("Select"):
         ids = list(LIST["id"])
         first_ok = next((i for i, c in zip(LIST["id"], LIST["value_class"]) if c in ("Fair", "Underpriced")), ids[0])
@@ -438,10 +492,12 @@ with tabs[1]:
         lon = c2.number_input("Longitude", C.BBOX[0], C.BBOX[2], float(C.CITY_CENTRE[0]), format="%.6f")
         p = parcel_inputs("fp", B, show_price=True)
         asking, m2 = p.pop("asking"), p["m2"]
-        unit_pred, _ = predict_point(B, lat, lon, p)
+        unit_pred, feats = predict_point(B, lat, lon, p)
+        if unit_pred:
+            warn_if_far(feats)
     if unit_pred:
         ratio = asking / (unit_pred * m2)
-        lab = price_label(ratio, band)
+        lab = M.price_label(ratio, fair)
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Asking", f"{asking:,.0f} TL", f"{asking / m2:,.0f} TL/m²", delta_color="off")
         c2.metric("Predicted value", f"{unit_pred * m2:,.0f} TL", f"{unit_pred:,.0f} TL/m²", delta_color="off")
@@ -449,13 +505,9 @@ with tabs[1]:
         c4.markdown(f"<div style='background:{CLASS_COLORS[lab]};color:white;padding:18px;border-radius:8px;"
                     f"text-align:center;font-size:24px'><b>{lab.upper()}</b></div>", unsafe_allow_html=True)
         rg = pred_range(unit_pred)
-        inside = rg["p25"] * m2 <= asking <= rg["p75"] * m2
         st.markdown(f"**Model uncertainty:** half of all listings are asked between **{rg['p25'] * m2:,.0f} and "
                     f"{rg['p75'] * m2:,.0f} TL** for a parcel like this (80 %: {rg['p10'] * m2:,.0f} – "
-                    f"{rg['p90'] * m2:,.0f} TL). "
-                    + ("The asking price is **inside** this typical range, so the label is only a weak signal."
-                       if inside else "The asking price is **outside** this typical range, so the label is a "
-                       "stronger signal."))
+                    f"{rg['p90'] * m2:,.0f} TL). The label is a screening signal, not a verdict.")
         if lab == "Check data":
             st.warning("The asking price is less than ⅓ or more than 3× the predicted value. This usually means a "
                        "share (hisseli) price, a typing error or a special parcel - check the listing before using it.")
@@ -465,7 +517,7 @@ with tabs[1]:
         folium.Marker([lat, lon], tooltip=lab, icon=folium.Icon(color="red")).add_to(mm)
         st_folium(mm, height=350, use_container_width=True, returned_objects=[], key="map2")
     else:
-        st.error("Location outside the feature stack.")
+        st.error(f"No value here: outside {C.STUDY_AREA_NAME} district, or water.")
 
 # --------------------------------------------------------------------------- 3. search
 with tabs[2]:
@@ -505,7 +557,14 @@ with tabs[2]:
 with tabs[3]:
     st.markdown("Change parcel rules or add new infrastructure and see the change in predicted values.")
     stype = st.radio("Scenario", ["Rezoning (change imar durumu)", "Change emsal (zoning density)",
-                                  "Add new facility"], horizontal=True)
+                                  "Add new facility (exploratory)"], horizontal=True)
+    if stype.startswith("Add"):
+        st.warning("**Not a forecast.** The model learned where facilities already are, not what building one does to "
+                   "prices. Hospitals and schools stand in expensive built-up areas, so the change below mostly means "
+                   "\"this place would look more like town\". Do not use it to justify an investment.")
+    else:
+        st.caption("The change shows how the model prices parcels with different attributes. It is a comparison of "
+                   "listings, not a forecast of what a planning decision would do.")
     base_ref = {"imar_durumu": B["reference"]["imar_durumu"]}
     if stype.startswith("Rezoning"):
         c1, c2 = st.columns(2)
@@ -547,12 +606,12 @@ with tabs[3]:
     diff = (new - base) / base * 100
     near = None
     if stype.startswith("Add"):
-        near = np.hypot(gx - x[0], gy - y[0]) <= 1000
+        near = (np.hypot(gx - x[0], gy - y[0]) <= 1000) & np.isfinite(diff)
     c1, c2, c3 = st.columns(3)
     c1.metric("Mean change (study area)", f"{np.nanmean(diff):+.2f}%")
     c2.metric("Max change", f"{np.nanmax(diff):+.2f}%")
     if near is not None:
-        c3.metric("Mean change within 1 km", f"{np.nanmean(diff[near]):+.2f}%")
+        c3.metric("Mean change within 1 km", f"{diff[near].mean():+.2f}%" if near.any() else "n/a")
     else:
         c3.metric("Median TL/m² after", f"{np.nanmedian(new):,.0f}", f"{np.nanmedian(new) - np.nanmedian(base):+,.0f}")
     ms = base_map(basemap)
@@ -572,6 +631,7 @@ with tabs[3]:
 
 # --------------------------------------------------------------------------- 5. upload & retrain
 with tabs[4]:
+    CAN_EDIT = editing_allowed()
     st.markdown("#### 1 · Templates")
     tmpl = pd.DataFrame([{"latitude": 39.79, "longitude": 32.80, "imar_durumu": "Konut", "m2": 500,
                           "fiyat_tl": 5000000, "kaks_emsal": 1.0, "gabari": 9.5, "tapu_durumu": "Müstakil Parsel",
@@ -618,7 +678,8 @@ with tabs[4]:
                         st.error(f"{len(errs)} problem(s) found:\n\n" + "\n".join(f"- {e}" for e in errs[:30]))
                     st.success(f"{len(ok)} valid row(s) of {len(df)}.")
                     st.dataframe(ok.head(20))
-                    if len(ok) and st.button(f"➕ Add {len(ok)} valid listing(s) to the training data"):
+                    if len(ok) and st.button(f"➕ Add {len(ok)} valid listing(s) to the training data",
+                                             disabled=not CAN_EDIT):
                         path = C.UPLOADS / "new_listings.csv"
                         prev = pd.read_csv(path) if path.exists() else pd.DataFrame()
                         start = len(prev) + 1
@@ -652,7 +713,7 @@ with tabs[4]:
             if b[0] > lon1 + .1 or b[2] < lon0 - .1 or b[1] > lat1 + .1 or b[3] < lat0 - .1:
                 raise ValueError("Features are outside the study area (check CRS / lat-lon order).")
             st.success(f"{len(g)} valid feature(s) for layer '{flayer}'.")
-            if st.button(f"➕ Add to '{flayer}' and recompute dist_{flayer}"):
+            if st.button(f"➕ Add to '{flayer}' and recompute dist_{flayer}", disabled=not CAN_EDIT):
                 extra = C.UPLOADS / f"extra_{flayer}.gpkg"
                 g = g[["geometry"]].to_crs(C.CRS_PROJECTED)
                 if extra.exists():
@@ -670,7 +731,7 @@ with tabs[4]:
              f"listings. Uploaded listings waiting: **{n_up}**.")
     st.caption("Retraining re-runs the spatial cross-validation, refits the model and re-predicts the whole "
                f"{C.GRID_RES_M} m grid: about 1 minute locally and 3–5 minutes on the free hosted server.")
-    if st.button("🔁 Retrain, re-predict and regenerate maps", type="primary"):
+    if st.button("🔁 Retrain, re-predict and regenerate maps", type="primary", disabled=not CAN_EDIT):
         import time
         t0 = time.time()
         bar = st.progress(0.0, text="Starting …")
@@ -715,11 +776,13 @@ with tabs[5]:
     for name in ("value_map_tl_m2", "price_index"):
         st.download_button(f"⬇️ {name}.tif (GeoTIFF, {C.APP_GRID_RES_M} m, {C.CRS_PROJECTED}, model v{version})",
                            files[name], f"{name}_v{version}_{C.APP_GRID_RES_M}m.tif")
-    for name in ("value_map_tl_m2", "price_index"):  # full-resolution maps made by the pipeline (model v1)
+    for name in ("value_map_tl_m2", "price_index"):  # full-resolution maps, rewritten by every retraining
         f30 = C.OUTPUTS / f"{name}.tif"
         if f30.exists():
-            st.download_button(f"⬇️ {name}.tif (GeoTIFF, {C.GRID_RES_M} m, pipeline model v1)", f30.read_bytes(),
-                               f"{name}_v1_{C.GRID_RES_M}m.tif")
+            with rasterio.open(f30) as src:
+                v30 = src.tags().get("MODEL_VERSION", "?")
+            st.download_button(f"⬇️ {name}.tif (GeoTIFF, {C.GRID_RES_M} m, model v{v30})", f30.read_bytes(),
+                               f"{name}_v{v30}_{C.GRID_RES_M}m.tif")
     st.download_button(f"⬇️ Grid valuations (CSV, {C.APP_GRID_RES_M} m)", files["grid"],
                        f"grid_valuations_v{version}.csv")
 
@@ -728,6 +791,16 @@ with tabs[6]:
     st.markdown("#### Model comparison (spatial block cross-validation)")
     if (C.OUTPUTS / "model_comparison.csv").exists():
         st.dataframe(pd.read_csv(C.OUTPUTS / "model_comparison.csv").round(3), hide_index=True)
+    if ROB:
+        st.markdown("#### Stricter accuracy tests (model v1)")
+        st.dataframe(pd.DataFrame(
+            [("Tuning kept separate from testing (nested CV)", ROB["nested"]["R2"], ROB["nested"]["RMSE"])]
+            + [(f"{k} blocks, mean of 10 random fold splits", v["R2_mean"], v["RMSE_mean"]) for k, v in ROB["blocks"].items()]
+            + [("Simple baseline: 8 nearest listings", ROB["baseline_nearest_listings"]["R2"],
+                ROB["baseline_nearest_listings"]["RMSE"])],
+            columns=["Test", "R²", "RMSE (TL/m²)"]).round({"R²": 2, "RMSE (TL/m²)": 0}), hide_index=True)
+        st.caption("The table above is slightly optimistic because the same folds were used to choose the settings. "
+                   "Accuracy falls with distance from known listings.")
     for fig, cap in [("shap_summary.png", "SHAP summary of the best model"), ("tuning.png", "Hyper-parameter tuning (spatial CV)"), ("obs_vs_pred.png", "Observed vs predicted"),
                      ("morans_lisa.png", "Global Moran's I and LISA clusters"), ("value_map.png", "Value map")]:
         if (C.FIGURES / fig).exists():

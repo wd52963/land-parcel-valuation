@@ -8,14 +8,18 @@ from __future__ import annotations
 
 import json
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
 import pandas as pd
 import rasterio
+import shapely
 from rasterio import features as rfeatures
 from scipy import ndimage
+from scipy.spatial import cKDTree
+from shapely.geometry import box
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import config as C  # noqa: E402
@@ -48,15 +52,49 @@ def distance_raster(gdf: gpd.GeoDataFrame, shape, transform, res: float) -> np.n
     mask = rfeatures.rasterize(((g, 1) for g in gdf.geometry if g is not None and not g.is_empty),
                                out_shape=shape, transform=transform, fill=0, all_touched=True,
                                dtype="uint8")
-    if mask.sum() == 0:  # features outside the grid -> use exact vector distance on a coarse basis
-        return np.full(shape, 50_000.0, dtype="float32")
-    return (ndimage.distance_transform_edt(mask == 0) * res).astype("float32")
+    if mask.any():
+        dist = (ndimage.distance_transform_edt(mask == 0) * res).astype("float32")
+    else:
+        dist = np.full(shape, np.inf, dtype="float32")
+    # features outside the grid: only cells that are closer to the grid edge than to any feature inside can change
+    h, w = shape
+    x0, y1 = transform.c, transform.f
+    x1, y0 = x0 + w * res, y1 - h * res
+    outer = gdf.geometry[~gdf.geometry.within(box(x0, y0, x1, y1))].difference(box(x0, y0, x1, y1))
+    outer = outer[~outer.is_empty]
+    if len(outer):
+        r, c = np.indices(shape)
+        edge = (np.minimum(np.minimum(r, h - 1 - r), np.minimum(c, w - 1 - c)) + 0.5) * res
+        rr, cc = np.nonzero(dist > edge)
+        if len(rr):
+            pts = shapely.get_coordinates(shapely.segmentize(outer.values, res))
+            d, _ = cKDTree(pts).query(np.c_[x0 + (cc + 0.5) * res, y1 - (rr + 0.5) * res])
+            dist[rr, cc] = np.minimum(dist[rr, cc], d)
+    return dist
 
 
 def grid_xy(shape, transform):
     rows, cols = np.indices(shape)
     xs, ys = rasterio.transform.xy(transform, rows.ravel(), cols.ravel(), offset="center")
     return np.asarray(xs).reshape(shape), np.asarray(ys).reshape(shape)
+
+
+def osm_box(layer: str) -> tuple:
+    """lon/lat box in which an OSM layer is downloaded (study area + margin)."""
+    m, b = C.OSM_MARGIN_DEG[layer], C.BBOX
+    return tuple(round(v, 4) for v in (b[0] - m, b[1] - m, b[2] + m, b[3] + m))
+
+
+def margin_shortfall(layer: str, dist: np.ndarray, transform, cells=None) -> float:
+    """Share of cells (all, or the mask `cells`) whose distance is longer than the way to the edge of the download box, i.e. cells for which
+    a nearer facility could exist beyond the downloaded data (should be 0)."""
+    b = osm_box(layer)
+    x, y = to_projected([b[0], b[2], b[0], b[2]], [b[1], b[1], b[3], b[3]])
+    gx, gy = grid_xy(dist.shape, transform)
+    to_edge = np.minimum(np.minimum(gx - max(x[0], x[2]), min(x[1], x[3]) - gx),
+                         np.minimum(gy - max(y[0], y[1]), min(y[2], y[3]) - gy))
+    short = dist > to_edge
+    return float((short if cells is None else short[cells]).mean())
 
 
 def load_osm(layer: str) -> gpd.GeoDataFrame:
@@ -69,6 +107,38 @@ def load_osm(layer: str) -> gpd.GeoDataFrame:
     if extra.exists():
         g = pd.concat([g.to_crs(C.CRS_PROJECTED), gpd.read_file(extra).to_crs(C.CRS_PROJECTED)])
     return gpd.GeoDataFrame(g, crs=C.CRS_PROJECTED).to_crs(C.CRS_PROJECTED)
+
+
+# --------------------------------------------------------------------------- valued area
+@lru_cache(maxsize=1)
+def district():
+    """District polygon in the projected CRS, or None when the boundary file is missing (= no clipping)."""
+    if not C.DISTRICT.exists():
+        return None
+    return gpd.read_file(C.DISTRICT).to_crs(C.CRS_PROJECTED).union_all()
+
+
+def valued_mask(landcover, profile) -> np.ndarray:
+    """True for the grid cells that get a value: inside the district and not water."""
+    ok = np.asarray(landcover) != C.WATER_CLASS
+    if district() is not None:
+        ok &= rfeatures.rasterize([(district(), 1)], out_shape=ok.shape, transform=profile["transform"],
+                                  fill=0, dtype="uint8") == 1
+    return ok
+
+
+def listing_distance(profile, xy) -> np.ndarray:
+    """Distance (m) from every grid cell to the nearest listing (n x 2 array of projected coordinates)."""
+    gx, gy = grid_xy((profile["height"], profile["width"]), profile["transform"])
+    return cKDTree(np.asarray(xy)).query(np.c_[gx.ravel(), gy.ravel()])[0].reshape(gx.shape)
+
+
+def is_valued(feats: pd.DataFrame) -> bool:
+    """The same rule for one sampled location (first row of sample_stack)."""
+    r = feats.iloc[0]
+    if feats[C.STACK_BANDS].isna().all(axis=1).iloc[0] or r["landcover"] == C.WATER_CLASS:
+        return False
+    return district() is None or bool(district().covers(gpd.points_from_xy([r["x"]], [r["y"]])[0]))
 
 
 # --------------------------------------------------------------------------- stack
@@ -95,7 +165,9 @@ def build_stack(out: Path = C.STACK_TIF) -> Path:
     gx, gy = grid_xy(shape, transform)
     layers["dist_center"] = np.hypot(gx - cx, gy - cy).astype("float32")
     for k in C.OSM_LAYERS:
-        layers[f"dist_{k}"] = distance_raster(load_osm(k), shape, transform, res)
+        d = layers[f"dist_{k}"] = distance_raster(load_osm(k), shape, transform, res)
+        if margin_shortfall(k, d, transform, valued_mask(layers["landcover"], {"transform": transform})) > 0:
+            print(f"! dist_{k}: increase OSM_MARGIN_DEG['{k}'] in config.py and run step 1 again")
     write_stack(layers, profile, out)
     return out
 

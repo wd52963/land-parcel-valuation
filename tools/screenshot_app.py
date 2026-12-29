@@ -1,6 +1,6 @@
 """Browser test + report screenshots of every app tab (uses your installed Chrome).
 1) pip install playwright          (dev only, not needed on Streamlit Cloud)
-2) streamlit run app/streamlit_app.py --server.port 8599 --server.headless true
+2) streamlit run app/streamlit_app.py --server.port 8599 --server.headless true --server.address localhost
 3) python tools/screenshot_app.py   -> outputs/figures/app_*.png, then  python report/build_report.py
 """
 import time

@@ -1,20 +1,26 @@
 """Build the comprehensive project report from the pipeline outputs.
 
-Writes report/output/report.md and report/output/report.docx (git-ignored, because
-Appendix A lists İlan No + URL of every listing = PRIVATE). Text written in
+Writes (git-ignored folder report/output/):
+  report_public.docx   without Appendix A -> may be published; its PDF is copied to report.pdf in the project root
+  report_private.docx  with Appendix A (İlan No + URL of every listing) -> only for the course submission
+PDFs are made when LibreOffice is installed. Text written in
 report/sections/*.md (if present) is inserted to replace the default paragraphs.
 Usage:  python report/build_report.py
 """
 import json
 import re
+import shutil
+import subprocess
 import sys
 from datetime import date
 from pathlib import Path
 
+import geopandas as gpd
 import pandas as pd
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Cm, Pt
+from shapely.geometry import box
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import config as C  # noqa: E402
@@ -35,6 +41,24 @@ def md_table(df, digits=3):
     return df.round(digits).to_markdown(index=False)
 
 
+def cv_text(comp):
+    """Compare random CV with spatial block CV, worded from the actual R² values."""
+    diff = comp.set_index("Model")["Random-CV R²"] - comp.set_index("Model")["Spatial-CV R²"]
+    r2 = comp.set_index("Model")[["Random-CV R²", "Spatial-CV R²"]]
+    fmt = lambda names: " and ".join(
+        f"{m} (R² {r2.loc[m].iloc[0]:.3f} vs {r2.loc[m].iloc[1]:.3f})" for m in names)
+    higher, same, lower = diff[diff > 0.01].index, diff[diff.abs() <= 0.01].index, diff[diff < -0.01].index
+    parts = []
+    if len(higher):
+        parts.append(f"Random CV gives higher scores than spatial CV for {fmt(higher)}, which is consistent with an "
+                     "optimistic bias caused by spatial autocorrelation.")
+    if len(same):
+        parts.append(f"The two are practically equal for {fmt(same)}.")
+    if len(lower):
+        parts.append(f"Random CV gives lower scores for {fmt(lower)}.")
+    return " ".join(parts + ["Spatial CV was used to select the model."])
+
+
 def resid_text(resid, moran):
     if not resid:
         return ""
@@ -53,26 +77,76 @@ def resid_text(resid, moran):
 
 
 def location_stats():
-    """How the listing coordinates were obtained (from the private entry workbook + locate-tool files)."""
+    """How the listing coordinates were obtained (from the private entry workbook + locate-tool files). The counts are
+    stored in data/processed/location_stats.json, so the report can also be built without the private files."""
+    store = C.PROCESSED / "location_stats.json"
     try:
         raw = M.load_raw_listings()
     except Exception:
-        return {"text": "The parcel location was read manually from TKGM Parsel Sorgu or the listing's location map.",
-                "approx": "some", "located": "all"}
+        return location_text(**json.loads(store.read_text()))
     lat = pd.to_numeric(raw.get("latitude"), errors="coerce")
     located = int(lat.notna().sum())
     approx = int(raw.get("notes", pd.Series(dtype=str)).fillna("").str.contains("approx").sum())
     ada = int((raw.get("ada").notna() & lat.notna()).sum()) if "ada" in raw else 0
-    dropped = len(raw) - located
+    counts = {"located": located, "approx": approx, "ada": ada, "dropped": len(raw) - located,
+              "buildings": int((M.load_corrections()["action"] == "remove").sum())}
+    store.write_text(json.dumps(counts, indent=2))
+    return location_text(**counts)
+
+
+def location_text(located, approx, ada, dropped, buildings=0):
     text = (f"Each parcel was located **manually** on a satellite map (tools/locate_listings.py, which only stores the "
             f"user's clicks): for the {ada} listings that state Ada/Parsel the parcel was looked up in TKGM Parsel "
             f"Sorgu, otherwise the position was taken from the listing's location map. {located - approx} locations are "
             f"exact; {approx} are approximate (only an area circle shown, or the mahalle centre for listings without a "
             f"map) and {dropped} listings that could not be located were excluded.")
-    return {"text": text, "approx": approx, "located": located}
+    return {"text": text, "approx": approx, "located": located, "buildings": buildings}
 
 
-def build_md():
+def robust_text(rob, cv):
+    """Stricter accuracy tests of step 5b."""
+    if not rob:
+        return ""
+    n, base = rob["nested"], rob["baseline_nearest_listings"]
+    rows = [("Same folds for tuning and testing (Table 4)", cv["R2"], cv["RMSE"]),
+            ("Nested CV: tuning kept separate from testing", n["R2"], n["RMSE"])]
+    rows += [(f"{k} blocks, mean of 10 random fold splits (R² {v['R2_min']:.2f} to {v['R2_max']:.2f})", v["R2_mean"],
+              v["RMSE_mean"]) for k, v in rob["blocks"].items()]
+    rows += [("Baseline: distance-weighted mean of the 8 nearest listings", base["R2"], base["RMSE"])]
+    t = pd.DataFrame(rows, columns=["Test", "R²", "RMSE (TL/m²)"])
+    t["R²"], t["RMSE (TL/m²)"] = t["R²"].map("{:.2f}".format), t["RMSE (TL/m²)"].map("{:,.0f}".format)
+    far, near = rob["blocks"]["10 km"], sorted((n["R2"], rob["blocks"]["2 km"]["R2_mean"]))
+    gain = n["R2"] - base["R2"]
+    versus = ("clearly better than" if gain >= 0.05 else "only slightly better than" if gain >= 0.015
+              else "about the same as" if gain > -0.015 else "lower than")
+    return f"""
+**How reliable is this score?** The scores in Table 4 are somewhat optimistic, because the folds that were used to choose
+the model and its settings were also used to test it. Table 5 therefore adds stricter tests. In the nested
+cross-validation the model type and the settings are chosen again inside every training part, so the test blocks have no
+influence on the choice. Larger blocks show what happens when the nearest known listings are farther away.
+
+{t.to_markdown(index=False, disable_numparse=True)}
+
+*Table 5. Stricter accuracy tests.*
+
+The realistic accuracy is R² ≈ {near[0]:.2f}–{near[1]:.2f} close to known listings and R² ≈ {far['R2_mean']:.2f} several kilometres away
+from them. On the same test folds the nested score (R² = {n['R2']:.2f}) is {versus} the simple baseline, which only averages the 8
+nearest listings and keeps farmland apart from other land (R² = {base['R2']:.2f}); location and this zoning split alone therefore
+already give most of the accuracy. Map areas more than {C.LOW_CONF_DIST_M / 1000:.0f} km from every listing are drawn faded, because accuracy falls with distance.
+"""
+
+
+def coverage_text():
+    """Share of the district that the feature layers cover."""
+    d = F.district()
+    if d is None:
+        return ""
+    share = d.intersection(gpd.GeoSeries([box(*C.BBOX)], crs=4326).to_crs(C.CRS_PROJECTED).iloc[0]).area / d.area
+    return (f"The feature layers cover {share:.0%} of the district area; the rest, mainly the southern end, lies outside the bounding box "
+            "and is not valued.")
+
+
+def build_md(private=True):
     b = M.load_bundle()
     reg = M.load_registry()
     pts = pd.read_csv(C.PROCESSED / "value_points.csv")
@@ -86,8 +160,12 @@ def build_md():
     loc = location_stats()
     rp = C.OUTPUTS / "residual_diagnostics.json"
     resid = json.loads(rp.read_text()) if rp.exists() else None
+    rob_p = C.OUTPUTS / "robustness.json"
+    rob = json.loads(rob_p.read_text()) if rob_p.exists() else None
+    n_repost = loc["located"] - loc["buildings"] - len(pts)
     reg_d = pd.read_csv(C.PROCESSED / "regression_dataset.csv")
     n_emsal, n_gabari = int(reg_d["emsal"].notna().sum()), int(reg_d["gabari"].notna().sum())
+    n_tapu = int((reg_d["tapu_durumu"] == "Belirtilmemiş").sum())
     by_imar = (pts.groupby("imar_durumu")["unit_tl_m2"].agg(["count", "median", "mean", "min", "max"])
                .sort_values("count", ascending=False).reset_index())
     by_imar.columns = ["İmar durumu", "n", "Median TL/m²", "Mean TL/m²", "Min", "Max"]
@@ -125,12 +203,14 @@ Date: {date.today():%d %B %Y}{demo}
 ## Abstract
 
 {section("abstract", f"This project develops a GIS and machine-learning based land valuation system for {C.STUDY_AREA_NAME}. "
-f"{len(pts)} 'Satılık Arsa' listings were collected manually between {C.LISTING_COLLECTION_PERIOD[0]} and "
+f"{loc['located']} 'Satılık Arsa' listings were collected manually between {C.LISTING_COLLECTION_PERIOD[0]} and "
 f"{C.LISTING_COLLECTION_PERIOD[1]}, geolocated and enriched with {len(b['features'])} model inputs derived from "
 f"the listing details, Google Earth Engine remote-sensing layers and OpenStreetMap accessibility layers. "
 f"Land value is spatially clustered (Global Moran's I = {moran['morans_I']:.3f}, p = {moran['p_value']:.3f}). "
 f"Random Forest, XGBoost and LightGBM were tuned and compared with spatial block cross-validation; the best model, "
-f"{b['model_name']}, reached R² = {cv['R2']:.3f} and RMSE = {cv['RMSE']:,.0f} TL/m². The model was used to map land value on a "
+f"{b['model_name']}, reached R² = {cv['R2']:.3f} and RMSE = {cv['RMSE']:,.0f} TL/m²"
++ (f" (R² = {rob['nested']['R2']:.2f} in a stricter nested test, and {rob['blocks']['10 km']['R2_mean']:.2f} far from known listings)" if rob else "")
++ f". The model was used to map land value on a "
 f"{C.GRID_RES_M} m grid and a price index (median = 100), and is served in a standalone web GIS decision support system for "
 f"fair-price checks, best-value search, scenario analysis, data upload and retraining.")}
 
@@ -140,24 +220,28 @@ f"fair-price checks, best-value search, scenario analysis, data upload and retra
 "(taxation, expropriation) and planners. Official valuation data are rarely public in Türkiye, while online listings give "
 "a dense, up-to-date - although asking-price based - picture of the market. The objectives were to (1) build a geolocated "
 "listing database, (2) derive value-related spatial features, (3) compare tree-based machine-learning models with "
-"spatially honest validation, (4) map land value over the whole district and (5) deliver the results through an "
+"spatially honest validation, (4) map land value over the district and (5) deliver the results through an "
 "open-source, hosted web GIS decision support system.")}
 
 ## 2. Study area and data collection
 
 **Study area:** {C.STUDY_AREA_NAME} (bounding box lon {C.BBOX[0]}–{C.BBOX[2]}, lat {C.BBOX[1]}–{C.BBOX[3]}; projected CRS {C.CRS_PROJECTED}).
+{coverage_text()}
 Figure 1 shows a recent Sentinel-2 L2A true-colour image of the study area visualised in Google Earth Engine; **image date: {s2_date}**.
 
 ![Figure 1. Study area – Sentinel-2 RGB]({FIG}study_area_sentinel2.png)
 
-**Listings.** {len(pts)} 'Satılık Arsa' listings were collected **manually** from publicly visible real-estate listings on **{C.LISTING_SOURCE}**
+**Listings.** {loc['located']} 'Satılık Arsa' listings were collected **manually** from publicly visible real-estate listings on **{C.LISTING_SOURCE}**
 between **{C.LISTING_COLLECTION_PERIOD[0]} and {C.LISTING_COLLECTION_PERIOD[1]}** (listing dates {dates.min():%d.%m.%Y} – {dates.max():%d.%m.%Y}).
 No scraping tools or bots were used and the terms of use of the websites were followed. Seller names and phone numbers were
 not recorded. For each listing the İlan No, İlan Tarihi, URL, İmar Durumu, m², Fiyat (TL), Kaks (Emsal), Gabari, Tapu Durumu
 and Kimden were recorded. {loc['text']} The URL and
 İlan No are kept as references in the private Appendix A only; the public repository contains an anonymous id.
+{n_repost} adverts repeated a parcel that was already in the data (same price and area within {C.REPOST_DIST_M} m) and were
+removed. The pages of listings whose title mentions a building were checked by hand, and {loc['buildings']} listings whose price also
+pays for a building or a foundation were removed, which leaves **{len(pts)} land parcels**.
 
-**Completeness.** All listings have İmar Durumu, m², Fiyat, Tapu Durumu and Kimden. Kaks (Emsal) was stated in only
+**Completeness.** All listings have İmar Durumu, m², Fiyat and Kimden; Tapu Durumu was not stated in {n_tapu} listings (class "Belirtilmemiş"). Kaks (Emsal) was stated in only
 {n_emsal} and Gabari in {n_gabari} of {len(pts)} listings, because the listing site rarely shows them for land. Missing values
 were filled with the median during modelling, so these two variables carry almost no information (SHAP ≈ 0); this is
 reported as a data limitation and the emsal scenario of the application explains it to the user.
@@ -185,7 +269,8 @@ that combine remote sensing with listing data (Kok et al., 2017; Yilmazer & Koca
 
 {len(b['features'])} model inputs were prepared ({len(C.STACK_BANDS)} spatial features + listing attributes). Remote-sensing
 features are the mean within {C.FOCAL_RADIUS_M} m around each location; accessibility features are Euclidean distances
-computed from OpenStreetMap layers downloaded on {osm_meta.get('download_date', 'n/a')}
+computed from OpenStreetMap layers (downloaded with a margin of {min(C.OSM_MARGIN_DEG.values())}–{max(C.OSM_MARGIN_DEG.values())}° around the study area, so that
+the nearest facility is found even when it lies in a neighbouring district) downloaded on {osm_meta.get('download_date', 'n/a')}
 ({', '.join(f'{k}: {v}' for k, v in osm_meta.get('layers', {}).items())} features). All layers are aligned on a
 {C.GRID_RES_M} m grid and stored in the backend as one GeoTIFF (feature_stack.tif), so the features can be computed
 locally for any location.
@@ -232,15 +317,15 @@ the tuned models are compared in Table 4 together with their default-parameter b
 *Table 4. Model comparison (best trial of each model).*
 
 The best model is **{b['model_name']}** (spatial-CV R² = {cv['R2']:.3f}, RMSE = {cv['RMSE']:,.0f} TL/m²,
-MAE = {cv['MAE']:,.0f} TL/m², MAPE = {cv['MAPE_%']:.1f} %). Random CV gives higher scores than spatial CV, confirming
-the optimistic bias caused by spatial autocorrelation.
+MAE = {cv['MAE']:,.0f} TL/m², MAPE = {cv['MAPE_%']:.1f} %). {cv_text(comp)}
+{robust_text(rob, cv)}
 {resid_text(resid, moran)}
 
 ![Figure 5. Observed vs predicted (spatial out-of-fold)]({FIG}obs_vs_pred.png)
 
 **Explainability (SHAP).** The most influential features are {top} (Figure 6). {section("shap", "Distance "
-"features should be read as indicators of location rather than as causes: hospitals, clinics and schools are concentrated "
-"in the urban north of the district, so distance to them mainly measures how close a parcel is to the built-up town, "
+"features should be read as indicators of location rather than as causes: hospitals, clinics and schools stand in "
+"built-up towns, so distance to them mainly measures how close a parcel is to a town, "
 "which buyers value. Agricultural zoning (Tarla) and large parcel areas lower the unit price, as expected.")}
 
 ![Figure 6. SHAP summary]({FIG}shap_summary.png)
@@ -252,6 +337,9 @@ the optimistic bias caused by spatial autocorrelation.
 The best model predicts TL/m² for every {C.GRID_RES_M} m grid cell for a reference parcel
 ({b['reference']['imar_durumu']}, {b['reference']['m2']:.0f} m², emsal {b['reference']['emsal']:.2f}); the price index
 is prediction / study-area median × 100 (Figure 8). Outputs: value_map_tl_m2.tif, price_index.tif.
+The maps are clipped to the {C.DISTRICT_NAME} district boundary (OpenStreetMap) within the bounding box, and water cells
+(ESA WorldCover class {C.WATER_CLASS}) are not valued; the median is taken over the remaining cells.
+Areas more than {C.LOW_CONF_DIST_M / 1000:.0f} km from every listing are faded, because the model has no nearby prices there.
 Because one reference parcel cannot represent every zoning type, Figure 9 repeats the prediction for the three most
 common zoning classes at the same locations: farmland (Tarla) is valued clearly lower than Villa and Konut land, while
 the spatial pattern (highest around the town and the lake, lowest in the rural south) is the same. In the application the
@@ -278,12 +366,13 @@ and listing is still valued from the {C.GRID_RES_M} m features. The feature stac
 |---|---|
 | Value at any location | click the map → features sampled from feature_stack.tif → model prediction (TL/m² + index) |
 | Listing details | listing points with popups: asking price, predicted value, ratio, class |
-| Fair-price check | select listing or enter location/m²/imar/asking price → underpriced / fair / overpriced (±{C.FAIR_BAND:.0%}, adjustable), with the typical price range of the model; ratios below ⅓ or above 3 are labelled "Check data" |
+| Fair-price check | select listing or enter location/m²/imar/asking price → underpriced / fair / overpriced (fair = middle {C.FAIR_COVERAGE:.0%} of asking ÷ out-of-fold prediction, adjustable), with the typical price range of the model; ratios below ⅓ or above 3 are labelled "Check data" |
 | Best-value search | budget, area range and imar filter → listings ranked by asking ÷ predicted, numbered on the map |
 | Filter & visualise | by imar durumu (listings and predicted surface) and value class / index class |
-| Scenarios | rezoning (e.g. Tarla → Konut), change emsal, or add a metro/bus station, park, school, hospital, road at a clicked location → % change map |
+| Scenarios | rezoning (e.g. Tarla → Konut), change emsal, or add a metro/bus station, park, school, hospital, road at a clicked location → % change map. The app states that the facility scenario is exploratory and not a forecast: the model learned where facilities are, not what building one does to prices |
 | Price index map | grid index, study-area median = 100, with legend |
 | Upload | listings and feature data as CSV / GeoJSON following templates; column, number and coordinate validation with row-level messages |
+| Protection | on a public server, adding data and retraining need the team password, because they change the model for all visitors |
 | Model update | retrain with uploaded data, re-predict, regenerate maps; accuracy before/after with model version and date |
 | Download | listing valuations CSV, value map and price index GeoTIFF, grid CSV |
 
@@ -302,7 +391,8 @@ only and not an official appraisal by a licensed valuation expert. Current model
   is a screening signal, not a verdict; the application therefore shows the typical price range next to every label.
 * Limitations: asking prices are not transaction prices; {loc['approx']} of {loc['located']} listing locations are approximate
   (mahalle-level or area-only); 
-  emsal and gabari were rarely stated, so their effect could not be learned; the number of listings ({len(pts)}) limits
+  scenario results compare existing parcels and do not prove cause and effect; accuracy falls with distance from known
+  listings (Table 5); emsal and gabari were rarely stated, so their effect could not be learned; the number of listings ({len(pts)}) limits
   the model for rare zoning classes; the value map assumes a reference parcel (Figure 9 shows the zoning effect).
 * Future work: add transaction data (TKGM), listings with emsal/gabari from municipal zoning plans, mahalle-level indices,
   temporal updating with inflation-adjusted prices (the fixed TL/m² plausibility limits must then be updated)
@@ -336,14 +426,16 @@ only and not an official appraisal by a licensed valuation expert. Current model
 * Roberts, D. R. et al. (2017). Cross-validation strategies for data with temporal, spatial, hierarchical structure. Ecography 40.
 * Anselin, L. (1995). Local indicators of spatial association – LISA. Geographical Analysis 27(2).
 
-<<<PAGEBREAK>>>
+{APPENDIX + private_appendix() if private else "Appendix A (listing references) is part of the private course submission only."}
+"""
+    return md
+
+
+APPENDIX = """<<<PAGEBREAK>>>
 
 ## Appendix A – Listing references (PRIVATE – not published on GitHub)
 
-{private_appendix()}
 """
-    (OUT / "report.md").write_text(md, encoding="utf-8")
-    return md
 
 
 def app_screens():
@@ -368,12 +460,30 @@ def private_appendix():
 
 
 # ------------------------------------------------------------------ minimal markdown -> docx
+def join_wrapped_lines(md: str) -> list[str]:
+    """Join source lines that belong to one paragraph or bullet (two trailing spaces keep a line break)."""
+    out, open_par = [], False
+    for ln in md.split("\n"):
+        own_line = not ln.strip() or ln.startswith(("#", "|", "![", "<<<"))
+        new_par = ln.startswith(("* ", "- ", "> "))
+        if open_par and not own_line and not new_par:
+            out[-1] = out[-1].rstrip() + " " + ln.strip()
+        else:
+            out.append(ln.rstrip())
+        open_par = not own_line and not ln.endswith("  ")
+    return out
+
+
 def md_to_docx(md: str, path: Path):
     doc = Document()
+    props = doc.core_properties
+    props.author = ", ".join(n for n, _ in C.STUDENTS)
+    props.title = next(ln[2:] for ln in md.split("\n") if ln.startswith("# "))
+    props.comments = ""
     st = doc.styles["Normal"]; st.font.name = "Calibri"; st.font.size = Pt(10.5)
     for s in doc.sections:
         s.left_margin = s.right_margin = Cm(2.2)
-    lines = md.split("\n")
+    lines = join_wrapped_lines(md)
     i = 0
     while i < len(lines):
         ln = lines[i]
@@ -425,7 +535,31 @@ def add_rich(p, text):
             p.add_run(part)
 
 
+def to_pdf(docx: Path) -> Path | None:
+    exe = shutil.which("soffice") or next((p for p in (r"C:\Program Files\LibreOffice\program\soffice.exe",
+                                                       "/Applications/LibreOffice.app/Contents/MacOS/soffice")
+                                           if Path(p).exists()), None)
+    if not exe:
+        print("LibreOffice not found: export the .docx to PDF by hand")
+        return None
+    subprocess.run([exe, "--headless", "--convert-to", "pdf", "--outdir", str(docx.parent), str(docx)], check=True,
+                   stdout=subprocess.DEVNULL, timeout=300)
+    return docx.with_suffix(".pdf")
+
+
+def main():
+    has_private = (C.DATA / "private" / "value_points_private.csv").exists()
+    for name, private in [("report_public", False)] + ([("report_private", True)] if has_private else []):
+        md = build_md(private)
+        (OUT / f"{name}.md").write_text(md, encoding="utf-8")
+        md_to_docx(md, OUT / f"{name}.docx")
+        pdf = to_pdf(OUT / f"{name}.docx")
+        if pdf and not private:
+            shutil.copy(pdf, C.ROOT / "report.pdf")
+        print("report written:", pdf or OUT / f"{name}.docx")
+    if not has_private:
+        print("data/private not found: only the public report was built (no Appendix A)")
+
+
 if __name__ == "__main__":
-    md = build_md()
-    md_to_docx(md, OUT / "report.docx")
-    print("report written:", OUT / "report.docx")
+    main()
