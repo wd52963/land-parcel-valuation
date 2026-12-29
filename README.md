@@ -67,6 +67,8 @@ pip install -r requirements.txt
 #    gee_features.tif and S2_RGB_<date>.tif from Google Drive into data/layers/
 # 2. enter the manually collected listings in data/private/listings.xlsx (python src/make_entry_workbook.py)
 #    and locate each parcel with:  streamlit run tools/locate_listings.py
+#    listings collected later go in data/private/new_listings.xlsx; listings to remove or areas to correct
+#    after checking their pages go in data/private/corrections.csv (ilan_no, action = remove or m2, value)
 python run_pipeline.py          # steps 1-6 + report
 streamlit run app/streamlit_app.py --server.address localhost
 python -m unittest discover tests
